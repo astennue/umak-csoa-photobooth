@@ -1099,14 +1099,19 @@ export default function LiveDisplay() {
       const py = (ph.y / 100) * stripH
       const pw = (ph.width / 100) * stripW
       const phh = (ph.height / 100) * stripH
-      const br = ph.borderRadius ?? 0
+      const br = Math.min(ph.borderRadius ?? 0, pw / 2, phh / 2)
 
       console.log(`[Composite] Drawing photo at: px=${px}, py=${py}, pw=${pw}, phh=${phh}, br=${br}`)
 
       ctx.save()
       if (br > 0) {
         ctx.beginPath()
-        ctx.roundRect(px, py, pw, phh, br)
+        // roundRect fallback for older browsers
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(px, py, pw, phh, br)
+        } else {
+          ctx.rect(px, py, pw, phh)
+        }
         ctx.clip()
       }
 
@@ -1127,6 +1132,23 @@ export default function LiveDisplay() {
       console.log(`[Composite] Photo crop: sx=${sx}, sy=${sy}, sw=${sw}, sh=${sh}`)
       ctx.drawImage(img, sx, sy, sw, sh, px, py, pw, phh)
       ctx.restore()
+    }
+
+    // Normalize placeholders: detect legacy pixel-based values (any value > 100)
+    // and convert them to percentages relative to the default strip size.
+    const normalizePlaceholders = (list: PlaceholderDef[]): PlaceholderDef[] => {
+      const looksPixelBased = list.some(
+        (p) => p.x > 100 || p.y > 100 || p.width > 100 || p.height > 100
+      )
+      if (!looksPixelBased) return list
+      console.warn('[Composite] Detected legacy pixel-based placeholders, converting to percentages')
+      return list.map((p) => ({
+        ...p,
+        x: Math.min(100, (p.x / DEFAULT_STRIP_WIDTH) * 100),
+        y: Math.min(100, (p.y / DEFAULT_STRIP_HEIGHT) * 100),
+        width: Math.min(100 - (p.x / DEFAULT_STRIP_WIDTH) * 100, (p.width / DEFAULT_STRIP_WIDTH) * 100),
+        height: Math.min(100 - (p.y / DEFAULT_STRIP_HEIGHT) * 100, (p.height / DEFAULT_STRIP_HEIGHT) * 100),
+      }))
     }
 
     // Main async composite generation
@@ -1198,11 +1220,12 @@ export default function LiveDisplay() {
         }
       }
 
-      // Draw each photo into its placeholder
+      // Draw each photo into its placeholder (normalized for safety)
+      const normalizedPh = normalizePlaceholders(placeholders)
       for (let i = 0; i < photoResults.length; i++) {
         const img = photoResults[i]
         if (!img) continue
-        drawPhotoIntoPlaceholder(ctx, img, placeholders[i], stripW, stripH)
+        drawPhotoIntoPlaceholder(ctx, img, normalizedPh[i], stripW, stripH)
       }
       console.log('[Composite] All photos drawn')
 
@@ -1627,20 +1650,36 @@ export default function LiveDisplay() {
                   return (
                     <div
                       key={i}
-                      className="absolute border-2 border-dashed flex items-center justify-center"
+                      className="absolute border-2 border-dashed overflow-hidden"
                       style={{
                         left: `${ph.x}%`,
                         top: `${ph.y}%`,
                         width: `${ph.width}%`,
                         height: `${ph.height}%`,
-                        borderColor: filled ? 'rgba(52, 211, 153, 0.7)' : 'rgba(255, 255, 255, 0.5)',
+                        borderColor: filled ? 'rgba(52, 211, 153, 0.9)' : 'rgba(255, 255, 255, 0.5)',
                         borderRadius: `${ph.borderRadius ?? 0}px`,
-                        backgroundColor: filled ? 'rgba(52, 211, 153, 0.15)' : 'rgba(0, 0, 0, 0.25)',
+                        backgroundColor: filled ? 'transparent' : 'rgba(0, 0, 0, 0.25)',
                       }}
                     >
-                      <span className="text-white/70 text-lg font-bold">
-                        {filled ? <Check className="size-6 text-emerald-300" /> : i + 1}
-                      </span>
+                      {filled ? (
+                        <>
+                          {/* Show the actual captured photo in the slot */}
+                          <img
+                            src={templatePhotos[i]}
+                            alt={`Captured photo ${i + 1}`}
+                            className="absolute inset-0 w-full h-full object-cover"
+                            draggable={false}
+                          />
+                          {/* Check badge */}
+                          <span className="absolute top-1 right-1 size-6 rounded-full bg-emerald-500 border-2 border-white flex items-center justify-center shadow-md">
+                            <Check className="size-3.5 text-white" />
+                          </span>
+                        </>
+                      ) : (
+                        <span className="w-full h-full flex items-center justify-center text-white/70 text-lg font-bold">
+                          {i + 1}
+                        </span>
+                      )}
                     </div>
                   )
                 })}
