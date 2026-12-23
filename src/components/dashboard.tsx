@@ -1,5 +1,6 @@
 'use client'
 
+import { useState, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSession } from 'next-auth/react'
 import {
@@ -32,6 +33,8 @@ import {
   Monitor,
   ArrowRight,
   RefreshCw,
+  Sparkles,
+  X,
 } from 'lucide-react'
 import { format } from 'date-fns'
 
@@ -408,12 +411,110 @@ function ErrorCard({ onRetry }: { onRetry: () => void }) {
   )
 }
 
+// ─── Getting Started Checklist ────────────────────────────────────────────────
+
+const ONBOARDING_KEY = 'umak-photobooth-onboarding-dismissed'
+
+function GettingStartedCard({
+  analytics,
+  isSuperAdmin,
+  onNavigate,
+  onDismiss,
+}: {
+  analytics: AnalyticsData
+  isSuperAdmin: boolean
+  onNavigate: (page: any) => void
+  onDismiss: () => void
+}) {
+  const steps = [
+    ...(isSuperAdmin
+      ? [{ label: 'Create an organization', done: analytics.totalOrganizations > 0, page: 'organizations', icon: Building2 }]
+      : []),
+    { label: 'Create an event', done: analytics.totalEvents > 0, page: 'events', icon: Calendar },
+    { label: 'Design a photo template', done: false, page: 'templates', icon: ImageIcon },
+    { label: 'Add a guest (queue or session)', done: analytics.totalSessions > 0 || analytics.totalQueueEntries > 0, page: 'queue', icon: Users },
+    { label: 'Go live and take photos', done: analytics.totalSessions > 0, page: 'live-display', icon: Camera },
+  ]
+  const remaining = steps.filter((s) => !s.done).length
+  if (remaining === 0) return null
+
+  return (
+    <Card className="border-emerald-200 dark:border-emerald-800 bg-gradient-to-br from-emerald-50/80 to-teal-50/40 dark:from-emerald-950/40 dark:to-teal-950/20 shadow-sm">
+      <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-3">
+        <div className="flex items-center gap-2.5">
+          <div className="flex size-9 items-center justify-center rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 shadow-sm">
+            <Sparkles className="size-4.5 text-white" />
+          </div>
+          <div>
+            <CardTitle className="text-base">Getting Started</CardTitle>
+            <CardDescription className="text-xs">
+              {remaining} step{remaining > 1 ? 's' : ''} to your first photobooth session
+            </CardDescription>
+          </div>
+        </div>
+        <button
+          onClick={onDismiss}
+          className="text-muted-foreground hover:text-foreground transition-colors -mr-2 -mt-1 p-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/5"
+          aria-label="Dismiss getting started guide"
+        >
+          <X className="size-4" />
+        </button>
+      </CardHeader>
+      <CardContent>
+        <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+          {steps.map((step, i) => (
+            <button
+              key={step.label}
+              onClick={() => !step.done && onNavigate(step.page)}
+              className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors ${
+                step.done
+                  ? 'text-muted-foreground cursor-default'
+                  : 'hover:bg-white/80 dark:hover:bg-white/5 cursor-pointer font-medium'
+              }`}
+            >
+              <span
+                className={`flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                  step.done
+                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-400'
+                    : 'bg-white/70 dark:bg-white/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                }`}
+              >
+                {step.done ? <CheckCircle className="size-3.5" /> : i + 1}
+              </span>
+              <span className="truncate">{step.label}</span>
+            </button>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
 // ─── Main Dashboard Page ─────────────────────────────────────────────────────
 
 export default function DashboardPage() {
   const { setCurrentPage } = useAppStore()
   const { data: session } = useSession()
   const currentRole = (session?.user as any)?.role as string | undefined
+  const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
+    // Client-only component; the card itself only renders after analytics load
+    // (client fetch), so there is no SSR render to mismatch against.
+    if (typeof window === 'undefined') return false
+    try {
+      return localStorage.getItem(ONBOARDING_KEY) === 'true'
+    } catch {
+      return false
+    }
+  })
+
+  const dismissOnboarding = () => {
+    setOnboardingDismissed(true)
+    try {
+      localStorage.setItem(ONBOARDING_KEY, 'true')
+    } catch {
+      // ignore
+    }
+  }
 
   // Analytics API uses server-side getAuthContext() for auth scoping
   const { data, isLoading, isError, refetch } = useQuery<AnalyticsResponse>({
@@ -541,6 +642,16 @@ export default function DashboardPage() {
           Overview of your photobooth management system.
         </p>
       </div>
+
+      {/* ── Getting Started Checklist ───────────────────────────────────── */}
+      {!isLoading && !isError && analytics && !onboardingDismissed && (
+        <GettingStartedCard
+          analytics={analytics}
+          isSuperAdmin={isSuperAdmin}
+          onNavigate={setCurrentPage}
+          onDismiss={dismissOnboarding}
+        />
+      )}
 
       {/* ── Primary Stats Row ────────────────────────────────────────────── */}
       {isLoading ? (

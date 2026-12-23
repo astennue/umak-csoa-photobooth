@@ -1,0 +1,220 @@
+/**
+ * Photo strip composite generation — pure canvas logic, no React deps.
+ * Extracted from live-display.tsx so it is unit-testable and reusable.
+ */
+
+export interface PlaceholderDef {
+  x: number
+  y: number
+  width: number
+  height: number
+  borderRadius?: number
+}
+
+/* ------------------------------------------------------------------ */
+/*  Constants                                                          */
+/* ------------------------------------------------------------------ */
+
+export const DEFAULT_STRIP_WIDTH = 600
+export const DEFAULT_STRIP_HEIGHT = 1800
+export const MAX_CANVAS_PIXELS = 16_000_000 // 16 megapixels max to avoid browser memory issues
+
+/* ------------------------------------------------------------------ */
+/*  Parse placeholders JSON safely                                     */
+/* ------------------------------------------------------------------ */
+
+export function parsePlaceholders(raw: string | null | undefined): PlaceholderDef[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) return parsed
+    return []
+  } catch {
+    return []
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Normalize placeholders: detect legacy pixel-based values (any     */
+/*  value > 100) and convert to percentages relative to default size. */
+/* ------------------------------------------------------------------ */
+
+export function normalizePlaceholders(list: PlaceholderDef[]): PlaceholderDef[] {
+  const looksPixelBased = list.some(
+    (p) => p.x > 100 || p.y > 100 || p.width > 100 || p.height > 100
+  )
+  if (!looksPixelBased) return list
+  return list.map((p) => ({
+    ...p,
+    x: Math.min(100, (p.x / DEFAULT_STRIP_WIDTH) * 100),
+    y: Math.min(100, (p.y / DEFAULT_STRIP_HEIGHT) * 100),
+    width: Math.min(100 - (p.x / DEFAULT_STRIP_WIDTH) * 100, (p.width / DEFAULT_STRIP_WIDTH) * 100),
+    height: Math.min(100 - (p.y / DEFAULT_STRIP_HEIGHT) * 100, (p.height / DEFAULT_STRIP_HEIGHT) * 100),
+  }))
+}
+
+/* ------------------------------------------------------------------ */
+/*  Load an image (handles both dataUrl and HTTP URLs)                  */
+/* ------------------------------------------------------------------ */
+
+export function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    // Only set crossOrigin for HTTP/HTTPS URLs (not dataUrls)
+    if (src.startsWith('http://') || src.startsWith('https://')) {
+      img.crossOrigin = 'anonymous'
+    }
+    img.onload = () => resolve(img)
+    img.onerror = (e) =>
+      reject(new Error(`Failed to load image: ${src.substring(0, 80)}`))
+    img.src = src
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/*  Draw a captured photo into its placeholder slot (cover-fit,       */
+/*  center-crop)                                                       */
+/* ------------------------------------------------------------------ */
+
+export function drawPhotoIntoPlaceholder(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  ph: PlaceholderDef,
+  stripW: number,
+  stripH: number
+) {
+  const px = (ph.x / 100) * stripW
+  const py = (ph.y / 100) * stripH
+  const pw = (ph.width / 100) * stripW
+  const phh = (ph.height / 100) * stripH
+  const br = Math.min(ph.borderRadius ?? 0, pw / 2, phh / 2)
+
+  ctx.save()
+  if (br > 0) {
+    ctx.beginPath()
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(px, py, pw, phh, br)
+    } else {
+      ctx.rect(px, py, pw, phh)
+    }
+    ctx.clip()
+  }
+
+  // Cover-fit: center crop the image to fill the placeholder
+  const imgW = img.naturalWidth || img.width
+  const imgH = img.naturalHeight || img.height
+  const imgAspect = imgW / imgH
+  const slotAspect = pw / phh
+  let sx = 0,
+    sy = 0,
+    sw = imgW,
+    sh = imgH
+  if (imgAspect > slotAspect) {
+    sw = imgH * slotAspect
+    sx = (imgW - sw) / 2
+  } else {
+    sh = imgW / slotAspect
+    sy = (imgH - sh) / 2
+  }
+
+  ctx.drawImage(img, sx, sy, sw, sh, px, py, pw, phh)
+  ctx.restore()
+}
+
+/* ------------------------------------------------------------------ */
+/*  Build the composite strip: draw strip background, photos into     */
+/*  placeholders, then optional overlay. Returns a PNG dataUrl.        */
+/* ------------------------------------------------------------------ */
+
+export async function buildComposite(opts: {
+  stripUrl?: string | null
+  overlayUrl?: string | null
+  placeholdersRaw: string | null | undefined
+  photos: string[]
+}): Promise<string> {
+  const { stripUrl, overlayUrl, placeholdersRaw, photos } = opts
+  const placeholders = normalizePlaceholders(parsePlaceholders(placeholdersRaw))
+  if (placeholders.length === 0) {
+    throw new Error('Template has no placeholders')
+  }
+  if (photos.length < placeholders.length) {
+    throw new Error('Not all photo slots are filled yet')
+  }
+
+  let stripW = DEFAULT_STRIP_WIDTH
+  let stripH = DEFAULT_STRIP_HEIGHT
+
+  // If template has strip image, load it first to get dimensions
+  if (stripUrl) {
+    try {
+      const stripImg = await loadImage(stripUrl)
+      stripW = stripImg.naturalWidth || DEFAULT_STRIP_WIDTH
+      stripH = stripImg.naturalHeight || DEFAULT_STRIP_HEIGHT
+    } catch {
+      // use defaults
+    }
+  }
+
+  // Clamp canvas size to avoid browser memory issues
+  const totalPixels = stripW * stripH
+  if (totalPixels > MAX_CANVAS_PIXELS) {
+    const scale = Math.sqrt(MAX_CANVAS_PIXELS / totalPixels)
+    stripW = Math.round(stripW * scale)
+    stripH = Math.round(stripH * scale)
+  }
+
+  const canvas = document.createElement('canvas')
+  canvas.width = stripW
+  canvas.height = stripH
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Failed to get canvas context')
+
+  // White background
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, stripW, stripH)
+
+  // Strip template image as background
+  if (stripUrl) {
+    try {
+      const stripImg = await loadImage(stripUrl)
+      ctx.drawImage(stripImg, 0, 0, stripW, stripH)
+    } catch {
+      // skip background
+    }
+  }
+
+  // Load ALL captured photos first, then draw them
+  const photoResults: (HTMLImageElement | null)[] = []
+  for (let i = 0; i < placeholders.length; i++) {
+    const photoSrc = photos[i]
+    if (!photoSrc) {
+      photoResults.push(null)
+      continue
+    }
+    try {
+      photoResults.push(await loadImage(photoSrc))
+    } catch {
+      photoResults.push(null)
+    }
+  }
+
+  // Draw each photo into its placeholder
+  for (let i = 0; i < photoResults.length; i++) {
+    const img = photoResults[i]
+    if (!img) continue
+    drawPhotoIntoPlaceholder(ctx, img, placeholders[i], stripW, stripH)
+  }
+
+  // Draw overlay if exists
+  if (overlayUrl) {
+    try {
+      const overlayImg = await loadImage(overlayUrl)
+      ctx.drawImage(overlayImg, 0, 0, stripW, stripH)
+    } catch {
+      // Skip overlay if it fails
+    }
+  }
+
+  // Export — may throw if the canvas is tainted (CORS)
+  return canvas.toDataURL('image/png')
+}

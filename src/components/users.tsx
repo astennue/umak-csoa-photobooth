@@ -444,10 +444,10 @@ export default function UsersPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Name</TableHead>
-                    <TableHead>Email</TableHead>
+                    <TableHead className="hidden md:table-cell">Email</TableHead>
                     <TableHead>Role</TableHead>
-                    <TableHead>Password</TableHead>
-                    <TableHead>Organization</TableHead>
+                    <TableHead className="hidden md:table-cell">Password</TableHead>
+                    <TableHead className="hidden lg:table-cell">Organization</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="w-12"></TableHead>
                   </TableRow>
@@ -465,13 +465,18 @@ export default function UsersPage() {
                   ) : (
                     filteredUsers.map((user) => (
                       <TableRow key={user.id} className="hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20">
-                        <TableCell className="font-medium">{user.name}</TableCell>
-                        <TableCell className="text-sm text-muted-foreground">{user.email}</TableCell>
+                        <TableCell className="font-medium">
+                          <div className="flex flex-col gap-0.5">
+                            <span className="text-sm font-medium">{user.name}</span>
+                            <span className="md:hidden text-xs text-muted-foreground">{user.email}</span>
+                          </div>
+                        </TableCell>
+                        <TableCell className="hidden md:table-cell text-sm text-muted-foreground">{user.email}</TableCell>
                         <TableCell>{getRoleBadge(user.role)}</TableCell>
-                        <TableCell>
+                        <TableCell className="hidden md:table-cell">
                           <PasswordCell password={user.visiblePassword} />
                         </TableCell>
-                        <TableCell className="text-sm">
+                        <TableCell className="hidden lg:table-cell text-sm">
                           {user.organization?.name || '—'}
                         </TableCell>
                         <TableCell>

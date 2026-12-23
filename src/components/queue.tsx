@@ -53,6 +53,7 @@ import {
   User,
   Mail,
   Phone,
+  Radio,
 } from 'lucide-react'
 
 // --- Types ---
@@ -173,9 +174,13 @@ const emptyForm: QueueFormData = {
 function QueueCard({
   entry,
   onStatusChange,
+  onGoLive,
+  goLivePending,
 }: {
   entry: QueueEntry
   onStatusChange: (id: string, status: string) => void
+  onGoLive: (entry: QueueEntry) => void
+  goLivePending: boolean
 }) {
   const transitions = STATUS_TRANSITIONS[entry.status] || []
   const isTerminal = transitions.length === 0
@@ -218,6 +223,17 @@ function QueueCard({
         {/* Action Buttons */}
         {!isTerminal && (
           <div className="flex flex-wrap gap-1.5">
+            {transitions.includes('ACTIVE') && (
+              <Button
+                size="sm"
+                className="h-7 text-xs gap-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+                disabled={goLivePending}
+                onClick={() => onGoLive(entry)}
+              >
+                <Radio className="size-3" />
+                Go Live
+              </Button>
+            )}
             {transitions.includes('NOTIFIED') && (
               <Button
                 size="sm"
@@ -283,6 +299,7 @@ function QueueCard({
 // --- Main Component ---
 export default function QueuePage() {
   const queryClient = useQueryClient()
+  const store = useAppStore()
   const { selectedEventId } = useAppStore()
   const { data: session } = useSession()
   const currentRole = (session?.user as any)?.role as string | undefined
@@ -294,6 +311,7 @@ export default function QueuePage() {
   const [createOpen, setCreateOpen] = useState(false)
   const [form, setForm] = useState<QueueFormData>(emptyForm)
   const [submitting, setSubmitting] = useState(false)
+  const [goLivePending, setGoLivePending] = useState(false)
 
   // Build query params — fetch more for board view
   const queryParams = new URLSearchParams()
@@ -401,6 +419,58 @@ export default function QueuePage() {
 
   function handleStatusChange(id: string, status: string) {
     patchStatusMutation.mutate({ id, status })
+  }
+
+  // Start Next Guest: create an IN_PROGRESS session for the guest, link it to the
+  // queue entry, set the active session, and jump straight to the Live Display.
+  async function handleGoLive(entry: QueueEntry) {
+    setGoLivePending(true)
+    try {
+      // 1. Create the session (IN_PROGRESS starts the clock)
+      const sessRes = await fetch('/api/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventId: entry.eventId,
+          guestName: entry.name,
+          guestEmail: entry.email || null,
+          guestPhone: entry.phone || null,
+          status: 'IN_PROGRESS',
+          notes: `From queue #${entry.position}`,
+        }),
+      })
+      const sessJson = await sessRes.json()
+      if (!sessJson.success) {
+        toast.error('Error', { description: sessJson.error || 'Failed to create session' })
+        return
+      }
+      const newSession = sessJson.data
+
+      // 2. Mark the queue entry ACTIVE and link the session
+      await fetch(`/api/queue/${entry.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'ACTIVE', sessionId: newSession.id }),
+      })
+
+      // 3. Set app context and navigate to the live display
+      store.setActiveSession({
+        id: newSession.id,
+        guestName: newSession.guestName,
+        guestEmail: newSession.guestEmail,
+        eventId: newSession.eventId,
+        templateId: newSession.templateId ?? null,
+      })
+      store.setSelectedEventId(newSession.eventId)
+      queryClient.invalidateQueries({ queryKey: ['queue'] })
+      queryClient.invalidateQueries({ queryKey: ['sessions'] })
+      toast.success('Guest is live!', { description: `Session for "${entry.name}" started — opening Live Display.` })
+      store.setCurrentPage('live-display')
+    } catch {
+      toast.error('Error', { description: 'Failed to start guest session' })
+    } finally {
+      setGoLivePending(false)
+    }
   }
 
   function formatDate(dateStr: string | null) {
@@ -515,6 +585,8 @@ export default function QueuePage() {
                           key={entry.id}
                           entry={entry}
                           onStatusChange={handleStatusChange}
+                          onGoLive={handleGoLive}
+                          goLivePending={goLivePending}
                         />
                       ))}
                     </div>

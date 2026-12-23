@@ -73,7 +73,7 @@ export async function PUT(
     }
 
     const body = await request.json();
-    const { position, status, name, email, phone } = body;
+    const { position, status, name, email, phone, sessionId } = body;
 
     if (status && !VALID_STATUSES.includes(status)) {
       return errorResponse(`Status must be one of: ${VALID_STATUSES.join(', ')}`, 400);
@@ -89,6 +89,13 @@ export async function PUT(
     if (name !== undefined) updateData.name = name.trim();
     if (email !== undefined) updateData.email = email?.trim() || null;
     if (phone !== undefined) updateData.phone = phone?.trim() || null;
+    if (sessionId !== undefined) {
+      if (sessionId === null || typeof sessionId === 'string') {
+        updateData.sessionId = sessionId || null
+      } else {
+        return errorResponse('sessionId must be a string or null', 400);
+      }
+    }
     if (status) {
       if (!STATUS_TRANSITIONS[existing.status]?.includes(status)) {
         return errorResponse(`Cannot transition from ${existing.status} to ${status}. Allowed: ${STATUS_TRANSITIONS[existing.status]?.join(', ') || 'none'}`, 400);

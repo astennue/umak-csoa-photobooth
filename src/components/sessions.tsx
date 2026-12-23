@@ -522,7 +522,14 @@ export default function SessionsPage() {
                   <TableBody>
                     {sessions.map((s) => (
                       <TableRow key={s.id} className="hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20">
-                        <TableCell className="font-medium">{s.guestName}</TableCell>
+                        <TableCell className="font-medium">
+                          <div className="flex flex-col gap-0.5">
+                            <span>{s.guestName}</span>
+                            {s.guestEmail && (
+                              <span className="md:hidden text-xs text-muted-foreground">{s.guestEmail}</span>
+                            )}
+                          </div>
+                        </TableCell>
                         <TableCell className="hidden md:table-cell text-muted-foreground text-sm">
                           {s.guestEmail || '—'}
                         </TableCell>

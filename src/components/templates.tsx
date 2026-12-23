@@ -1401,7 +1401,7 @@ export default function TemplatesPage() {
 
           {/* Step Indicator */}
           <div className="px-6 pt-4">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               {[
                 { step: 1, label: 'Basic Info' },
                 { step: 2, label: 'Strip Design' },
