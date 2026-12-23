@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
       eventId, name, description,
       // New fields
       stripImageUrl, placeholders, layout,
-      captureMode, captureDelay, includeGif, printAuto, emailAuto,
+      captureMode, captureDelay, includeGif, printAuto, emailAuto, qrCode,
       // Legacy fields (backward compat)
       frameUrl, overlayUrl, settings,
       active,
@@ -94,6 +94,7 @@ export async function POST(request: NextRequest) {
         includeGif: typeof includeGif === 'boolean' ? includeGif : false,
         printAuto: typeof printAuto === 'boolean' ? printAuto : false,
         emailAuto: typeof emailAuto === 'boolean' ? emailAuto : false,
+        qrCode: typeof qrCode === 'boolean' ? qrCode : true,
         // Legacy fields
         frameUrl: frameUrl?.trim() || null,
         overlayUrl: overlayUrl?.trim() || null,

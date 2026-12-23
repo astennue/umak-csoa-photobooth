@@ -2,6 +2,7 @@
 
 import SupabaseSettings from '@/components/supabase-settings'
 import EmailSettings from '@/components/email-settings'
+import PhotoShareSettings from '@/components/photo-share-settings'
 
 export default function SettingsPage() {
   return (
@@ -13,6 +14,7 @@ export default function SettingsPage() {
         </p>
       </div>
 
+      <PhotoShareSettings />
       <SupabaseSettings />
       <EmailSettings />
     </div>

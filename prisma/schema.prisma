@@ -85,6 +85,7 @@ model Session {
   gallery         Gallery[]
   emailLogs       EmailLog[]
   sessionAuditLogs AuditLog[]
+  photoShares     PhotoShare[]
 }
 
 model QueueEntry {
@@ -121,6 +122,7 @@ model Template {
   includeGif      Boolean   @default(false)     // Whether to also capture a boomerang/GIF
   printAuto       Boolean   @default(false)     // Auto-print after capture
   emailAuto       Boolean   @default(false)     // Auto-email after capture
+  qrCode          Boolean   @default(true)       // Append QR code (digital copy link) to the strip
   active          Boolean   @default(true)
   settings        String?   // Keep for backward compat
   createdAt       DateTime  @default(now())
@@ -192,6 +194,28 @@ model Device {
   updatedAt     DateTime  @updatedAt
 
   event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+}
+
+model PhotoShare {
+  id        String    @id @default(cuid())
+  token     String    @unique // Short random token embedded in the QR code URL
+  photoUrl  String    // Public URL of the digital copy (Supabase Storage)
+  sessionId String?
+  expiresAt DateTime? // NULL = never expires
+  revoked   Boolean   @default(false)
+  viewCount Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  shareSession Session? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+}
+
+model AppSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model SupabaseConfig {

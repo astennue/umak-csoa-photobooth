@@ -37,13 +37,19 @@ import {
   Send,
   Check,
   Ban,
+  QrCode,
+  Copy,
+  Loader2,
 } from 'lucide-react'
+import QRCodeLib from 'qrcode'
 import { toast } from 'sonner'
 import { useQuery } from '@tanstack/react-query'
 import { useAppStore } from '@/lib/store'
 import {
   parsePlaceholders,
   buildComposite,
+  toJpegDataUrl,
+  appendQrFooter,
   type PlaceholderDef,
 } from '@/lib/composite'
 
@@ -81,6 +87,7 @@ interface TemplateData {
   includeGif?: boolean
   printAuto?: boolean
   emailAuto?: boolean
+  qrCode?: boolean
   active?: boolean
   event?: { id: string; name: string }
 }
@@ -159,6 +166,11 @@ export default function LiveDisplay() {
   const [autoCaptureStep, setAutoCaptureStep] = useState(0)
   const [autoCaptureTotal, setAutoCaptureTotal] = useState(0)
   const [showTemplateModal, setShowTemplateModal] = useState(false)
+
+  // ── QR digital-copy share state ──
+  const [shareInfo, setShareInfo] = useState<{ token: string; shareUrl: string; expiresAt: string | null } | null>(null)
+  const [shareQrDataUrl, setShareQrDataUrl] = useState<string | null>(null)
+  const [creatingShare, setCreatingShare] = useState(false)
 
   const allBackgrounds = useMemo(
     () => [...BUILT_IN_BACKGROUNDS, ...customBackgrounds],
@@ -1031,6 +1043,57 @@ export default function LiveDisplay() {
     toast.info('Auto-capture cancelled')
   }, [])
 
+  // ── Create digital-copy share + append QR footer to the strip ──
+  // Returns the final image (with QR) — or the clean image if sharing fails,
+  // so the normal print/email/download flow is never blocked.
+  const createShareWithQr = useCallback(
+    async (cleanDataUrl: string): Promise<string> => {
+      if (!selectedTemplate) return cleanDataUrl
+      setCreatingShare(true)
+      try {
+        // 1. Compact JPEG version for the upload (digital copy)
+        const jpeg = await toJpegDataUrl(cleanDataUrl, 0.92)
+
+        // 2. Create the share record (server applies the admin-set expiration)
+        const res = await fetch('/api/photo-shares', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ photoDataUrl: jpeg, sessionId: activeSession?.id }),
+        })
+        const json = await res.json()
+        const payload = json?.data ?? json
+        if (!res.ok || !payload?.token) {
+          throw new Error(payload?.error || 'Share creation failed')
+        }
+
+        // 3. Build the guest URL + render it as a QR code
+        const shareUrl = `${window.location.origin}/?scan=${payload.token}`
+        const qrDataUrl = await QRCodeLib.toDataURL(shareUrl, {
+          margin: 1,
+          width: 480,
+          errorCorrectionLevel: 'M',
+          color: { dark: '#000000', light: '#ffffff' },
+        })
+
+        // 4. Append the QR footer to the printed strip
+        const finalImage = await appendQrFooter({ photoDataUrl: cleanDataUrl, qrDataUrl })
+
+        setShareInfo({ token: payload.token, shareUrl, expiresAt: payload.expiresAt ?? null })
+        setShareQrDataUrl(qrDataUrl)
+        setCompositeImage(finalImage)
+        toast.success('QR code added — guests can scan to save their digital copy', { duration: 4000 })
+        return finalImage
+      } catch (err: any) {
+        console.warn('[QR share] Failed, continuing without QR:', err)
+        toast.warning(`QR digital copy unavailable: ${err?.message || 'share failed'}`, { duration: 5000 })
+        return cleanDataUrl
+      } finally {
+        setCreatingShare(false)
+      }
+    },
+    [selectedTemplate, activeSession?.id]
+  )
+
   // ── Generate composite image ──
   const generateComposite = useCallback(() => {
     if (!selectedTemplate) return
@@ -1042,16 +1105,24 @@ export default function LiveDisplay() {
 
     const runComposite = async () => {
       // Shared, pure-canvas implementation (see src/lib/composite.ts)
-      const dataUrl = await buildComposite({
+      const cleanDataUrl = await buildComposite({
         stripUrl: selectedTemplate.stripImageUrl || selectedTemplate.frameUrl || null,
         overlayUrl: selectedTemplate.overlayUrl || null,
         placeholdersRaw: selectedTemplate.placeholders,
         photos: templatePhotos,
       })
 
-      setCompositeImage(dataUrl)
+      // Show the result immediately
+      setCompositeImage(cleanDataUrl)
       setShowComposite(true)
-      onCompositeReady(dataUrl)
+
+      // QR digital-copy flow (per-template toggle; default ON)
+      if (selectedTemplate.qrCode !== false) {
+        const finalImage = await createShareWithQr(cleanDataUrl)
+        onCompositeReady(finalImage)
+      } else {
+        onCompositeReady(cleanDataUrl)
+      }
     }
 
     runComposite().catch((err: unknown) => {
@@ -1246,11 +1317,25 @@ export default function LiveDisplay() {
     }
   }, [compositeImage, selectedTemplate, activeSession?.id])
 
+  // ── Copy digital-copy link ──
+  const copyShareLink = useCallback(async () => {
+    if (!shareInfo) return
+    try {
+      await navigator.clipboard.writeText(shareInfo.shareUrl)
+      toast.success('Digital copy link copied!')
+    } catch {
+      toast.error('Could not copy the link')
+    }
+  }, [shareInfo])
+
   // ── Retake ──
   const retakePhotos = useCallback(() => {
     setTemplatePhotos([])
     setCompositeImage(null)
     setShowComposite(false)
+    setShareInfo(null)
+    setShareQrDataUrl(null)
+    setCreatingShare(false)
     setBoomerangBlob(null)
     if (boomerangUrl) {
       URL.revokeObjectURL(boomerangUrl)
@@ -1267,6 +1352,9 @@ export default function LiveDisplay() {
     setTemplatePhotos([])
     setCompositeImage(null)
     setShowComposite(false)
+    setShareInfo(null)
+    setShareQrDataUrl(null)
+    setCreatingShare(false)
     setBoomerangBlob(null)
     if (boomerangUrl) {
       URL.revokeObjectURL(boomerangUrl)
@@ -2016,6 +2104,56 @@ export default function LiveDisplay() {
             </div>
           )}
 
+          {/* QR digital-copy share */}
+          {selectedTemplate?.qrCode !== false && (
+            <div className="mt-2 rounded-lg border border-white/10 bg-stone-900 p-3">
+              {creatingShare ? (
+                <div className="flex items-center gap-2 text-xs text-stone-400">
+                  <Loader2 className="size-3.5 animate-spin" />
+                  Preparing QR digital copy...
+                </div>
+              ) : shareInfo ? (
+                <div className="flex items-center gap-3">
+                  <img
+                    src={shareQrDataUrl ?? ''}
+                    alt="QR code for digital copy"
+                    className="size-20 rounded-md bg-white p-1 shrink-0"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-medium text-white flex items-center gap-1.5">
+                      <QrCode className="size-3.5 text-emerald-400" />
+                      Scan for digital copy
+                    </p>
+                    <p className="text-[11px] text-stone-400 truncate mt-0.5">{shareInfo.shareUrl}</p>
+                    <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 gap-1 text-[11px] border-white/20 text-white hover:bg-white/10"
+                        onClick={copyShareLink}
+                      >
+                        <Copy className="size-3" />
+                        Copy link
+                      </Button>
+                      <span className="text-[10px] text-stone-500">
+                        {shareInfo.expiresAt
+                          ? `Valid until ${new Date(shareInfo.expiresAt).toLocaleString(undefined, {
+                              dateStyle: 'medium',
+                              timeStyle: 'short',
+                            })}`
+                          : 'Link never expires'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-stone-500">
+                  QR digital copy unavailable for this strip (offline or storage not configured).
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Boomerang preview */}
           {boomerangUrl && (
             <div className="rounded-lg overflow-hidden border border-white/10 bg-stone-900 mt-2">
@@ -2128,6 +2266,11 @@ export default function LiveDisplay() {
               {selectedTemplate.emailAuto && (
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                   Auto-Email
+                </span>
+              )}
+              {selectedTemplate.qrCode !== false && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-teal-500/20 text-teal-300 border border-teal-500/30">
+                  QR Share
                 </span>
               )}
             </div>

@@ -29,6 +29,7 @@ import {
   LayoutGrid,
   ChevronRight,
   ChevronLeft,
+  QrCode,
 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -93,6 +94,7 @@ interface TemplateItem {
   includeGif: boolean
   printAuto: boolean
   emailAuto: boolean
+  qrCode: boolean
   active: boolean
   settings: string | null
   createdAt: string
@@ -117,6 +119,7 @@ interface TemplateFormData {
   includeGif: boolean
   printAuto: boolean
   emailAuto: boolean
+  qrCode: boolean
   active: boolean
 }
 
@@ -132,6 +135,7 @@ const emptyForm: TemplateFormData = {
   includeGif: false,
   printAuto: false,
   emailAuto: false,
+  qrCode: true,
   active: true,
 }
 
@@ -650,6 +654,7 @@ export default function TemplatesPage() {
           includeGif: data.includeGif,
           printAuto: data.printAuto,
           emailAuto: data.emailAuto,
+          qrCode: data.qrCode,
           active: data.active,
         }),
       })
@@ -684,6 +689,7 @@ export default function TemplatesPage() {
           includeGif: data.includeGif,
           printAuto: data.printAuto,
           emailAuto: data.emailAuto,
+          qrCode: data.qrCode,
           active: data.active,
         }),
       })
@@ -740,6 +746,7 @@ export default function TemplatesPage() {
           includeGif: template.includeGif,
           printAuto: template.printAuto,
           emailAuto: template.emailAuto,
+          qrCode: template.qrCode,
           active: true,
         }),
       })
@@ -812,6 +819,7 @@ export default function TemplatesPage() {
       includeGif: template.includeGif,
       printAuto: template.printAuto,
       emailAuto: template.emailAuto,
+      qrCode: template.qrCode !== false, // default ON for legacy templates
       active: template.active,
     })
     setIsEditing(true)
@@ -1847,6 +1855,24 @@ export default function TemplatesPage() {
                       <Switch
                         checked={form.emailAuto}
                         onCheckedChange={(val) => setForm((f) => ({ ...f, emailAuto: val }))}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between rounded-lg border p-4">
+                      <div className="flex items-center gap-3">
+                        <div className="rounded-full bg-emerald-100 dark:bg-emerald-900/30 p-2">
+                          <QrCode className="size-4 text-emerald-600 dark:text-emerald-400" />
+                        </div>
+                        <div>
+                          <Label className="text-sm font-medium">QR Code on Strip</Label>
+                          <p className="text-xs text-muted-foreground">
+                            Print a QR code on the strip that links to a digital copy of the photo
+                          </p>
+                        </div>
+                      </div>
+                      <Switch
+                        checked={form.qrCode}
+                        onCheckedChange={(val) => setForm((f) => ({ ...f, qrCode: val }))}
                       />
                     </div>
                   </div>

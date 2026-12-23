@@ -1,6 +1,7 @@
 'use client'
 
 import { useSession, signOut } from 'next-auth/react'
+import { useState, useEffect } from 'react'
 import { useAppStore, type Page } from '@/lib/store'
 import {
   Sidebar,
@@ -66,6 +67,7 @@ import LoginPage from '@/components/login-page'
 import LiveDisplayPage from '@/components/live-display'
 import VirtualBackgroundPage from '@/components/virtual-background'
 import SettingsPage from '@/components/settings-page'
+import PhotoShareView from '@/components/photo-share-view'
 
 type NavItem = { page: Page; label: string; icon: React.ComponentType<{ className?: string }> }
 
@@ -348,6 +350,23 @@ function PageContent() {
 
 export default function Home() {
   const { data: session, status } = useSession()
+
+  // ── Public QR scan gate: /?scan=<token> renders the guest digital-copy view ──
+  // (Checked before auth — guests scanning a printed QR code are not logged in.)
+  // Reading window.location on mount is a one-time external-system read that
+  // cannot happen during SSR render, hence the suppression below.
+  const [scanToken, setScanToken] = useState<string | null>(null)
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get('scan')
+    if (raw && /^[a-z0-9]{4,32}$/i.test(raw)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setScanToken(raw)
+    }
+  }, [])
+
+  if (scanToken) {
+    return <PhotoShareView token={scanToken} />
+  }
 
   if (status === 'loading') {
     return (

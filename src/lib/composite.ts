@@ -218,3 +218,95 @@ export async function buildComposite(opts: {
   // Export — may throw if the canvas is tainted (CORS)
   return canvas.toDataURL('image/png')
 }
+
+/* ------------------------------------------------------------------ */
+/*  Convert any image dataUrl to a compact JPEG dataUrl (for uploads) */
+/* ------------------------------------------------------------------ */
+
+export async function toJpegDataUrl(
+  src: string,
+  quality = 0.92,
+  maxLongSide = 1400
+): Promise<string> {
+  const img = await loadImage(src)
+  const iw = img.naturalWidth || img.width
+  const ih = img.naturalHeight || img.height
+  let w = iw
+  let h = ih
+  const longSide = Math.max(w, h)
+  if (longSide > maxLongSide) {
+    const scale = maxLongSide / longSide
+    w = Math.round(w * scale)
+    h = Math.round(h * scale)
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Failed to get canvas context')
+  // JPEG has no alpha — paint white behind first
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, w, h)
+  ctx.drawImage(img, 0, 0, w, h)
+  return canvas.toDataURL('image/jpeg', quality)
+}
+
+/* ------------------------------------------------------------------ */
+/*  Append a QR footer (digital-copy link) below the photo strip.     */
+/*  Returns a PNG dataUrl of the extended strip.                       */
+/* ------------------------------------------------------------------ */
+
+export async function appendQrFooter(opts: {
+  photoDataUrl: string
+  qrDataUrl: string
+  caption?: string
+}): Promise<string> {
+  const caption = opts.caption ?? 'Scan to save your digital copy'
+  const photo = await loadImage(opts.photoDataUrl)
+  const qr = await loadImage(opts.qrDataUrl)
+
+  const w = photo.naturalWidth || photo.width
+  const h = photo.naturalHeight || photo.height
+
+  // Footer proportions relative to strip width
+  const qrSize = Math.round(w * 0.2) // 20% of strip width
+  const padTop = Math.round(w * 0.035)
+  const captionH = Math.round(w * 0.075)
+  const padBottom = Math.round(w * 0.03)
+  const footerH = padTop + qrSize + captionH + padBottom
+
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h + footerH
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Failed to get canvas context')
+
+  // Original strip on top
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, w, h + footerH)
+  ctx.drawImage(photo, 0, 0, w, h)
+
+  // Thin divider
+  const divH = Math.max(2, Math.round(w * 0.004))
+  ctx.fillStyle = 'rgba(0,0,0,0.12)'
+  ctx.fillRect(0, h, w, divH)
+
+  // QR centered
+  const qrX = Math.round((w - qrSize) / 2)
+  const qrY = h + padTop
+  // White card behind the QR for scannability
+  const cardPad = Math.round(qrSize * 0.08)
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(qrX - cardPad, qrY - cardPad, qrSize + cardPad * 2, qrSize + cardPad * 2)
+  ctx.drawImage(qr, qrX, qrY, qrSize, qrSize)
+
+  // Caption
+  ctx.fillStyle = '#1c1917'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const fontSize = Math.round(w * 0.052)
+  ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`
+  ctx.fillText(caption, w / 2, qrY + qrSize + captionH * 0.55)
+
+  return canvas.toDataURL('image/png')
+}

@@ -250,3 +250,39 @@ ALTER TABLE "EmailLog" ADD CONSTRAINT "EmailLog_sessionId_fkey" FOREIGN KEY ("se
 -- AddForeignKey
 ALTER TABLE "Device" ADD CONSTRAINT "Device_eventId_fkey" FOREIGN KEY ("eventId") REFERENCES "Event"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
+
+-- CreateTable (QR digital-copy sharing)
+CREATE TABLE "PhotoShare" (
+    "id" TEXT NOT NULL,
+    "token" TEXT NOT NULL,
+    "photoUrl" TEXT NOT NULL,
+    "sessionId" TEXT,
+    "expiresAt" TIMESTAMP(3),
+    "revoked" BOOLEAN NOT NULL DEFAULT false,
+    "viewCount" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "PhotoShare_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable (generic app settings)
+CREATE TABLE "AppSetting" (
+    "id" TEXT NOT NULL,
+    "key" TEXT NOT NULL,
+    "value" TEXT NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "AppSetting_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateIndex
+CREATE UNIQUE INDEX "PhotoShare_token_key" ON "PhotoShare"("token");
+CREATE UNIQUE INDEX "AppSetting_key_key" ON "AppSetting"("key");
+
+-- AddColumn: per-template QR toggle
+ALTER TABLE "Template" ADD COLUMN IF NOT EXISTS "qrCode" BOOLEAN NOT NULL DEFAULT true;
+
+-- AddForeignKey
+ALTER TABLE "PhotoShare" ADD CONSTRAINT "PhotoShare_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "Session"("id") ON DELETE SET NULL ON UPDATE CASCADE;

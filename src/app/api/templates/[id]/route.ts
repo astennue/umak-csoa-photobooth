@@ -69,7 +69,7 @@ export async function PUT(
       name, description,
       // New fields
       stripImageUrl, placeholders, layout,
-      captureMode, captureDelay, includeGif, printAuto, emailAuto,
+      captureMode, captureDelay, includeGif, printAuto, emailAuto, qrCode,
       // Legacy fields
       frameUrl, overlayUrl, settings,
       active,
@@ -93,6 +93,7 @@ export async function PUT(
         ...(includeGif !== undefined && { includeGif: typeof includeGif === 'boolean' ? includeGif : false }),
         ...(printAuto !== undefined && { printAuto: typeof printAuto === 'boolean' ? printAuto : false }),
         ...(emailAuto !== undefined && { emailAuto: typeof emailAuto === 'boolean' ? emailAuto : false }),
+        ...(qrCode !== undefined && { qrCode: typeof qrCode === 'boolean' ? qrCode : true }),
         // Legacy fields
         ...(frameUrl !== undefined && { frameUrl: frameUrl?.trim() || null }),
         ...(overlayUrl !== undefined && { overlayUrl: overlayUrl?.trim() || null }),
