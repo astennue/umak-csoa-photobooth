@@ -133,7 +133,7 @@ export async function PATCH(
 
     const { id } = await params;
     const body = await request.json();
-    const { status } = body;
+    const { status, sessionId } = body;
 
     if (!status) {
       return errorResponse('Status is required for PATCH', 400);
@@ -160,6 +160,13 @@ export async function PATCH(
     }
 
     const updateData: any = { status };
+    if (sessionId !== undefined) {
+      if (sessionId === null || typeof sessionId === 'string') {
+        updateData.sessionId = sessionId || null;
+      } else {
+        return errorResponse('sessionId must be a string or null', 400);
+      }
+    }
     if (status === 'NOTIFIED') updateData.notifiedAt = new Date();
     if (status === 'ACTIVE') updateData.activatedAt = new Date();
     if (status === 'COMPLETED') updateData.completedAt = new Date();
