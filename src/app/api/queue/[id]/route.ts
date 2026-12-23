@@ -5,7 +5,7 @@ import { getAuthContext, canAccessOrg } from '@/lib/auth';
 
 const VALID_STATUSES = ['WAITING', 'NOTIFIED', 'ACTIVE', 'COMPLETED', 'SKIPPED', 'CANCELLED'];
 const STATUS_TRANSITIONS: Record<string, string[]> = {
-  WAITING: ['NOTIFIED', 'SKIPPED', 'CANCELLED'],
+  WAITING: ['NOTIFIED', 'ACTIVE', 'SKIPPED', 'CANCELLED'],
   NOTIFIED: ['ACTIVE', 'SKIPPED', 'CANCELLED'],
   ACTIVE: ['COMPLETED', 'SKIPPED', 'CANCELLED'],
   COMPLETED: [],

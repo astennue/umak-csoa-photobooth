@@ -99,7 +99,7 @@ interface PaginatedResponse {
 
 // --- Status helpers ---
 const STATUS_TRANSITIONS: Record<string, string[]> = {
-  WAITING: ['NOTIFIED', 'SKIPPED', 'CANCELLED'],
+  WAITING: ['NOTIFIED', 'ACTIVE', 'SKIPPED', 'CANCELLED'],
   NOTIFIED: ['ACTIVE', 'SKIPPED', 'CANCELLED'],
   ACTIVE: ['COMPLETED', 'SKIPPED', 'CANCELLED'],
   COMPLETED: [],
