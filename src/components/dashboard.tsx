@@ -335,61 +335,63 @@ function RecentSessionsTable({ sessions }: RecentSessionsTableProps) {
         </div>
       </CardHeader>
       <CardContent>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Guest</TableHead>
-              <TableHead>Event</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Created</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {sessions.length === 0 ? (
+        <div className="overflow-x-auto -mx-4 sm:mx-0">
+          <Table>
+            <TableHeader>
               <TableRow>
-                <TableCell
-                  colSpan={4}
-                  className="h-24 text-center text-muted-foreground"
-                >
-                  No sessions found.
-                </TableCell>
+                <TableHead>Guest</TableHead>
+                <TableHead>Event</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="hidden sm:table-cell">Created</TableHead>
               </TableRow>
-            ) : (
-              sessions.map((session) => (
-                <TableRow
-                  key={session.id}
-                  className="cursor-pointer"
-                  onClick={() => setCurrentPage('sessions')}
-                >
-                  <TableCell>
-                    <div>
-                      <div className="font-medium">{session.guestName}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {session.guestEmail}
-                      </div>
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <button
-                      className="text-sm hover:underline underline-offset-4 text-left"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        setSelectedEventId(session.event.id)
-                        setCurrentPage('events')
-                      }}
-                    >
-                      {session.event.name}
-                    </button>
-                  </TableCell>
-                  <TableCell>{getStatusBadge(session.status)}</TableCell>
-                  <TableCell className="text-sm text-muted-foreground">
-                    {format(new Date(session.createdAt), 'MMM d, yyyy h:mm a')}
+            </TableHeader>
+            <TableBody>
+              {sessions.length === 0 ? (
+                <TableRow>
+                  <TableCell
+                    colSpan={4}
+                    className="h-24 text-center text-muted-foreground"
+                  >
+                    No sessions found.
                   </TableCell>
                 </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
+              ) : (
+                sessions.map((session) => (
+                  <TableRow
+                    key={session.id}
+                    className="cursor-pointer"
+                    onClick={() => setCurrentPage('sessions')}
+                  >
+                    <TableCell>
+                      <div>
+                        <div className="font-medium">{session.guestName}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {session.guestEmail}
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <button
+                        className="text-sm hover:underline underline-offset-4 text-left"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setSelectedEventId(session.event.id)
+                          setCurrentPage('events')
+                        }}
+                      >
+                        {session.event.name}
+                      </button>
+                    </TableCell>
+                    <TableCell>{getStatusBadge(session.status)}</TableCell>
+                    <TableCell className="hidden sm:table-cell text-sm text-muted-foreground">
+                      {format(new Date(session.createdAt), 'MMM d, yyyy h:mm a')}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </div>
       </CardContent>
     </Card>
   )
