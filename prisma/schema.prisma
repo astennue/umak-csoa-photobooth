@@ -74,6 +74,7 @@ model Session {
   status      String   @default("SCHEDULED")
   notes       String?
   templateId  String?
+  retakeCount Int      @default(0) // Number of retake rounds used this session (limit = template.retakeLimit)
   startedAt   DateTime?
   completedAt DateTime?
   createdAt   DateTime @default(now())
@@ -123,6 +124,9 @@ model Template {
   printAuto       Boolean   @default(false)     // Auto-print after capture
   emailAuto       Boolean   @default(false)     // Auto-email after capture
   qrCode          Boolean   @default(true)       // Append QR code (digital copy link) to the strip
+  retakeLimit     Int       @default(2)          // Max retake rounds allowed per session (whole or specific frames)
+  emailStatic     Boolean   @default(true)       // Email the static composite to the guest
+  emailBoomerang  Boolean   @default(true)       // Email the boomerang video link to the guest
   active          Boolean   @default(true)
   settings        String?   // Keep for backward compat
   createdAt       DateTime  @default(now())
@@ -200,6 +204,7 @@ model PhotoShare {
   id        String    @id @default(cuid())
   token     String    @unique // Short random token embedded in the QR code URL
   photoUrl  String    // Public URL of the digital copy (Supabase Storage)
+  mediaType String    @default("photo") // "photo" | "video" (boomerang webm/mp4)
   sessionId String?
   expiresAt DateTime? // NULL = never expires
   revoked   Boolean   @default(false)
@@ -222,6 +227,20 @@ model SupabaseConfig {
   id        String   @id @default(cuid())
   key       String   @unique
   value     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model PrintJob {
+  id        String   @id @default(cuid())
+  eventId   String?
+  sessionId String?
+  templateId String?
+  photoUrl  String   // URL (Supabase) or data URL fallback of the image to print
+  mediaSize String   @default("2x6") // "2x6" | "4x6-single" | "4x6-double" | "a6"
+  copies    Int      @default(1)
+  status    String   @default("PENDING") // PENDING | PRINTING | DONE | FAILED
+  error     String?  // Last error message if FAILED
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
