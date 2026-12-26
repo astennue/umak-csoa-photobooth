@@ -64,6 +64,28 @@ import {
   getQrPlaceholder,
   type PlaceholderDef,
 } from '@/lib/composite'
+import {
+  createMirrorCanvasStream,
+  createReversedClipUrl,
+  createPingPongPlayer,
+  downloadBlob,
+  makeBoomerangFilename,
+  buildPrintHtml,
+  printViaHiddenIframe,
+  loadPrintPrefs,
+  savePrintPrefs,
+  DEFAULT_PRINT_OPTIONS,
+  PRINT_MEDIA_LABELS,
+  type PrintOptions,
+  type PrintMediaSize,
+} from '@/lib/boomerang'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -170,6 +192,8 @@ export default function LiveDisplay() {
   const [showComposite, setShowComposite] = useState(false)
   const [boomerangBlob, setBoomerangBlob] = useState<Blob | null>(null)
   const [boomerangUrl, setBoomerangUrl] = useState<string | null>(null)
+  const [boomerangReversedUrl, setBoomerangReversedUrl] = useState<string | null>(null)
+  const [boomerangReversing, setBoomerangReversing] = useState(false)
   const [recordingBoomerang, setRecordingBoomerang] = useState(false)
   const [guestEmail, setGuestEmail] = useState('')
   const [showEmailInput, setShowEmailInput] = useState(false)
@@ -187,6 +211,11 @@ export default function LiveDisplay() {
   // ── Finish Session state ──
   const [finishingSession, setFinishingSession] = useState(false)
   const [showFinishConfirm, setShowFinishConfirm] = useState(false)
+
+  // ── Print options state (media size + copies; remembered per template) ──
+  const [showPrintOptions, setShowPrintOptions] = useState(false)
+  const [printMedia, setPrintMedia] = useState<PrintMediaSize>(DEFAULT_PRINT_OPTIONS.media)
+  const [printCopies, setPrintCopies] = useState<number>(DEFAULT_PRINT_OPTIONS.copies)
 
   const allBackgrounds = useMemo(
     () => [...BUILT_IN_BACKGROUNDS, ...customBackgrounds],
@@ -260,6 +289,14 @@ export default function LiveDisplay() {
     }
   }, [activeSession?.guestEmail])
 
+  // ── Load remembered print prefs whenever the template (or free mode) changes ──
+  useEffect(() => {
+    const prefs = loadPrintPrefs(selectedTemplate?.id ?? null)
+    setPrintMedia(prefs.media)
+    setPrintCopies(prefs.copies)
+    setShowPrintOptions(false)
+  }, [selectedTemplate?.id])
+
   // ── Refs ──
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -287,6 +324,10 @@ export default function LiveDisplay() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const recordedChunksRef = useRef<Blob[]>([])
   const compositeCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const boomerangDiscardRef = useRef(false)
+  const boomerangTokenRef = useRef(0)
+  const pingPongVideoARef = useRef<HTMLVideoElement>(null)
+  const pingPongVideoBRef = useRef<HTMLVideoElement>(null)
 
   // ── Keep refs in sync ──
   useEffect(() => { cameraActiveRef.current = cameraActive }, [cameraActive])
@@ -1241,14 +1282,37 @@ export default function LiveDisplay() {
   }, [templatePhotos.length, allSlotsFilled, selectedTemplate, autoCapturing, generateComposite])
 
   // ── Boomerang recording ──
+  // Records what the guest actually sees:
+  //  - virtual BG active -> captureStream from the composite canvas (canvasRef),
+  //    so the background + mirror flip are baked in;
+  //  - otherwise -> a per-frame mirrored offscreen canvas stream (see
+  //    createMirrorCanvasStream in src/lib/boomerang.ts), so the mirror flip is
+  //    always baked in even though the raw stream is unmirrored.
   const startBoomerangRecording = useCallback(() => {
-    if (!streamRef.current) return
-
     setRecordingBoomerang(true)
     recordedChunksRef.current = []
+    boomerangDiscardRef.current = false
+    boomerangTokenRef.current += 1
+
+    let mirrorLoop: { stream: MediaStream; stop: () => void } | null = null
+    let sourceStream: MediaStream | null = null
 
     try {
-      const mediaRecorder = new MediaRecorder(streamRef.current, {
+      if (isVirtualBgActiveRef.current && canvasRef.current) {
+        sourceStream = canvasRef.current.captureStream(30)
+      } else if (videoRef.current && videoRef.current.readyState >= 2) {
+        mirrorLoop = createMirrorCanvasStream(videoRef.current, {
+          mirrored: mirrorVideoRef.current,
+          fps: 30,
+        })
+        sourceStream = mirrorLoop?.stream ?? streamRef.current
+      } else {
+        sourceStream = streamRef.current
+      }
+
+      if (!sourceStream) throw new Error('No video source available')
+
+      const mediaRecorder = new MediaRecorder(sourceStream, {
         mimeType: 'video/webm;codecs=vp8',
       })
 
@@ -1259,12 +1323,37 @@ export default function LiveDisplay() {
       }
 
       mediaRecorder.onstop = () => {
-        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' })
+        // Release the mirror draw loop + canvas capture track.
+        try { mirrorLoop?.stop() } catch { /* ignore */ }
+
+        const discard = boomerangDiscardRef.current
+        boomerangDiscardRef.current = false
+        const blob = new Blob(discard ? [] : recordedChunksRef.current, { type: 'video/webm' })
+
+        if (discard || blob.size === 0) {
+          setRecordingBoomerang(false)
+          return
+        }
+
         setBoomerangBlob(blob)
         const url = URL.createObjectURL(blob)
         setBoomerangUrl(url)
         setRecordingBoomerang(false)
         toast.success('Boomerang recorded!', { duration: 2000 })
+
+        // Generate the reversed copy for ping-pong preview (best effort —
+        // falls back to a plain forward loop if it fails).
+        const recordingToken = boomerangTokenRef.current
+        setBoomerangReversing(true)
+        createReversedClipUrl(url)
+          .then((reversed) => {
+            if (boomerangDiscardRef.current || recordingToken !== boomerangTokenRef.current) {
+              if (reversed) URL.revokeObjectURL(reversed.url)
+              return
+            }
+            setBoomerangReversedUrl(reversed?.url ?? null)
+          })
+          .finally(() => setBoomerangReversing(false))
       }
 
       mediaRecorderRef.current = mediaRecorder
@@ -1277,6 +1366,7 @@ export default function LiveDisplay() {
         }
       }, 3000)
     } catch {
+      try { mirrorLoop?.stop() } catch { /* ignore */ }
       toast.error('Failed to start boomerang recording')
       setRecordingBoomerang(false)
     }
@@ -1309,9 +1399,19 @@ export default function LiveDisplay() {
   }, [selectedPhoto])
 
   // ── Handle print ──
-  const handlePrint = useCallback(async (dataUrl?: string) => {
+  // Sends the print job to /api/print (archives + audit-logs) and then opens
+  // the browser print dialog via a hidden <iframe> (block-proof — no popups).
+  // `options` is optional: when omitted, the remembered per-template prefs
+  // (localStorage `umak-print-prefs-${templateId}`) or defaults are used.
+  const handlePrint = useCallback(async (dataUrl?: string, options?: PrintOptions) => {
     const photoData = dataUrl ?? compositeImage
     if (!photoData) return
+
+    const prefs = options ?? loadPrintPrefs(selectedTemplate?.id ?? null)
+    // Remember the choice for this template so auto-print reuses it.
+    if (selectedTemplate?.id) {
+      savePrintPrefs(selectedTemplate.id, prefs)
+    }
 
     setPrintingPhoto(true)
     try {
@@ -1321,23 +1421,19 @@ export default function LiveDisplay() {
         body: JSON.stringify({
           photoDataUrl: photoData,
           templateName: selectedTemplate?.name,
-          copies: 1,
+          copies: prefs.copies,
           sessionId: activeSession?.id,
         }),
       })
       const json = await res.json()
       if (json.success || json.data?.success) {
         toast.success('Print job sent!', { duration: 2000 })
-        // Trigger browser print dialog
-        const printWindow = window.open('', '_blank')
-        if (printWindow) {
-          printWindow.document.write(`
-            <html><head><title>Print Photo</title></head>
-            <body style="margin:0;display:flex;justify-content:center;align-items:center;min-height:100vh;background:#000">
-              <img src="${photoData}" style="max-width:100%;max-height:100vh;object-contain" onload="window.print();window.close()" />
-            </body></html>
-          `)
-          printWindow.document.close()
+        // Open the print dialog with correctly sized @page CSS via a hidden iframe.
+        try {
+          await printViaHiddenIframe(buildPrintHtml(photoData, prefs))
+        } catch (printErr) {
+          console.warn('[handlePrint] Print dialog failed:', printErr)
+          toast.error('Could not open the print dialog. The print job is still archived.')
         }
       } else {
         const errMsg = typeof json.error === 'string'
@@ -1351,7 +1447,22 @@ export default function LiveDisplay() {
     } finally {
       setPrintingPhoto(false)
     }
-  }, [compositeImage, selectedTemplate?.name, activeSession?.id])
+  }, [compositeImage, selectedTemplate?.name, selectedTemplate?.id, activeSession?.id])
+
+  // ── Confirm print from the options panel (persists prefs, then prints) ──
+  const confirmPrintOptions = useCallback(() => {
+    const opts: PrintOptions = { media: printMedia, copies: printCopies }
+    savePrintPrefs(selectedTemplate?.id ?? null, opts)
+    setShowPrintOptions(false)
+    handlePrint(undefined, opts)
+  }, [printMedia, printCopies, selectedTemplate?.id, handlePrint])
+
+  // ── Download boomerang (forward WebM, full quality) ──
+  const downloadBoomerang = useCallback(() => {
+    if (!boomerangBlob) return
+    downloadBlob(boomerangBlob, makeBoomerangFilename())
+    toast.success('Boomerang downloaded!')
+  }, [boomerangBlob])
 
   // ── Handle email ──
   const handleEmail = useCallback(async (email: string, dataUrl?: string) => {
@@ -1468,6 +1579,17 @@ export default function LiveDisplay() {
       setShowComposite(false)
       setShareInfo(null)
       setShareQrDataUrl(null)
+      setShowPrintOptions(false)
+      // Discard any in-flight boomerang recording + revoke blob URLs
+      boomerangDiscardRef.current = true
+      if (mediaRecorderRef.current?.state === 'recording') {
+        try { mediaRecorderRef.current.stop() } catch { /* ignore */ }
+      }
+      mediaRecorderRef.current = null
+      if (boomerangReversedUrl) {
+        URL.revokeObjectURL(boomerangReversedUrl)
+        setBoomerangReversedUrl(null)
+      }
       setCurrentPage('queue')
     } catch (err: any) {
       console.error('[finishSession] Error:', err)
@@ -1480,6 +1602,7 @@ export default function LiveDisplay() {
     activeSession,
     selectedEventId,
     selectedTemplate?.name,
+    boomerangReversedUrl,
     setActiveSession,
     setSelectedTemplateIdInStore,
     setCurrentPage,
@@ -1497,15 +1620,26 @@ export default function LiveDisplay() {
     setShareInfo(null)
     setShareQrDataUrl(null)
     setCreatingShare(false)
+    setShowPrintOptions(false)
     setBoomerangBlob(null)
     if (boomerangUrl) {
       URL.revokeObjectURL(boomerangUrl)
       setBoomerangUrl(null)
     }
+    // Cancel an in-flight boomerang recording so it can't resurrect after retake
+    boomerangDiscardRef.current = true
+    if (mediaRecorderRef.current?.state === 'recording') {
+      try { mediaRecorderRef.current.stop() } catch { /* ignore */ }
+    }
+    mediaRecorderRef.current = null
+    if (boomerangReversedUrl) {
+      URL.revokeObjectURL(boomerangReversedUrl)
+      setBoomerangReversedUrl(null)
+    }
     setAutoCapturing(false)
     setAutoCaptureCancelled(false)
     autoCaptureCancelledRef.current = false
-  }, [boomerangUrl])
+  }, [boomerangUrl, boomerangReversedUrl])
 
   // ── Select template ──
   const selectTemplate = useCallback((template: TemplateData | null) => {
@@ -1516,12 +1650,35 @@ export default function LiveDisplay() {
     setShareInfo(null)
     setShareQrDataUrl(null)
     setCreatingShare(false)
+    setShowPrintOptions(false)
     setBoomerangBlob(null)
     if (boomerangUrl) {
       URL.revokeObjectURL(boomerangUrl)
       setBoomerangUrl(null)
     }
-  }, [boomerangUrl])
+    boomerangDiscardRef.current = true
+    if (mediaRecorderRef.current?.state === 'recording') {
+      try { mediaRecorderRef.current.stop() } catch { /* ignore */ }
+    }
+    mediaRecorderRef.current = null
+    if (boomerangReversedUrl) {
+      URL.revokeObjectURL(boomerangReversedUrl)
+      setBoomerangReversedUrl(null)
+    }
+  }, [boomerangUrl, boomerangReversedUrl])
+
+  // ── Ping-pong boomerang playback ──
+  // Once both clips exist (forward WebM + reversed WebM), alternate them:
+  // forward plays, then the reversed copy plays, looping forever. When the
+  // reversed clip is unavailable the forward <video> simply loops on its own.
+  useEffect(() => {
+    if (!showComposite || !boomerangUrl || !boomerangReversedUrl) return
+    const videoA = pingPongVideoARef.current
+    const videoB = pingPongVideoBRef.current
+    if (!videoA || !videoB) return
+    const destroy = createPingPongPlayer(videoA, videoB)
+    return destroy
+  }, [showComposite, boomerangUrl, boomerangReversedUrl])
 
   // ── Custom background upload ──
   const handleCustomBgUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2345,18 +2502,53 @@ export default function LiveDisplay() {
             </div>
           )}
 
-          {/* Boomerang preview */}
-          {boomerangUrl && (
+          {/* Boomerang section — ping-pong preview + download */}
+          {boomerangUrl && boomerangBlob && (
             <div className="rounded-lg overflow-hidden border border-white/10 bg-stone-900 mt-2">
-              <video
-                src={boomerangUrl}
-                autoPlay
-                loop
-                muted
-                playsInline
-                className="w-full h-auto max-h-[30vh] object-contain"
-              />
-              <p className="text-center text-xs text-stone-400 py-1">Boomerang</p>
+              <div className="relative flex items-center justify-center bg-black">
+                {/* Forward clip (full quality) — loops on its own when the reversed copy is unavailable */}
+                <video
+                  ref={pingPongVideoARef}
+                  src={boomerangUrl}
+                  autoPlay
+                  loop={!boomerangReversedUrl}
+                  muted
+                  playsInline
+                  className="w-full h-auto max-h-[30vh] object-contain"
+                />
+                {/* Reversed clip — stacked on top; the ping-pong player toggles visibility */}
+                {boomerangReversedUrl && (
+                  <video
+                    ref={pingPongVideoBRef}
+                    src={boomerangReversedUrl}
+                    muted
+                    playsInline
+                    className="absolute inset-0 w-full h-full object-contain"
+                    style={{ display: 'none' }}
+                  />
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-2 px-3 py-2">
+                <p className="text-xs text-stone-400 flex items-center gap-1.5">
+                  <Video className="size-3.5 text-purple-400" />
+                  Boomerang{boomerangReversedUrl ? ' (loop)' : ''}
+                  {boomerangReversing && (
+                    <span className="inline-flex items-center gap-1 text-stone-500">
+                      <Loader2 className="size-3 animate-spin" />
+                      preparing loop...
+                    </span>
+                  )}
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 gap-1 text-[11px] border-white/20 text-white hover:bg-white/10"
+                  onClick={downloadBoomerang}
+                >
+                  <Download className="size-3" />
+                  Download
+                </Button>
+              </div>
             </div>
           )}
 
@@ -2391,6 +2583,63 @@ export default function LiveDisplay() {
             </div>
           )}
 
+          {/* Print options panel — opened by the Print button; confirm prints */}
+          {showPrintOptions && (
+            <div className="mt-2 rounded-lg border border-white/10 bg-stone-900 p-3">
+              <p className="text-xs font-medium text-white flex items-center gap-1.5 mb-2">
+                <Printer className="size-3.5 text-emerald-400" />
+                Print options
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <p className="text-[10px] text-stone-400 mb-1">Media size</p>
+                  <Select
+                    value={printMedia}
+                    onValueChange={(v) => setPrintMedia(v as PrintMediaSize)}
+                  >
+                    <SelectTrigger className="h-8 text-xs bg-white/10 border-white/20 text-white">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="bg-stone-900 border-white/10 text-white">
+                      {(Object.keys(PRINT_MEDIA_LABELS) as PrintMediaSize[]).map((size) => (
+                        <SelectItem key={size} value={size} className="text-xs">
+                          {PRINT_MEDIA_LABELS[size]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <p className="text-[10px] text-stone-400 mb-1">Copies</p>
+                  <Select
+                    value={String(printCopies)}
+                    onValueChange={(v) => setPrintCopies(Math.max(1, Math.min(5, Number(v) || 1)))}
+                  >
+                    <SelectTrigger className="h-8 text-xs bg-white/10 border-white/20 text-white">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="bg-stone-900 border-white/10 text-white">
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <SelectItem key={n} value={String(n)} className="text-xs">
+                          {n} {n === 1 ? 'copy' : 'copies'}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                onClick={confirmPrintOptions}
+                disabled={printingPhoto || !compositeImage}
+                className="mt-2 w-full gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
+                <Printer className="size-4" />
+                {printingPhoto ? 'Printing...' : 'Print now'}
+              </Button>
+            </div>
+          )}
+
           {/* Action buttons */}
           <div className="flex flex-wrap gap-2 mt-2">
             <Button
@@ -2403,8 +2652,9 @@ export default function LiveDisplay() {
             </Button>
             <Button
               size="sm"
-              onClick={() => handlePrint()}
-              disabled={printingPhoto}
+              onClick={() => setShowPrintOptions((v) => !v)}
+              disabled={printingPhoto || !compositeImage}
+              aria-expanded={showPrintOptions}
               className="gap-1.5 bg-stone-700 hover:bg-stone-600 text-white"
             >
               <Printer className="size-4" />
