@@ -35,6 +35,7 @@ import {
   RefreshCw,
   Sparkles,
   X,
+  Radio,
 } from 'lucide-react'
 import { format } from 'date-fns'
 
@@ -68,6 +69,23 @@ interface AnalyticsData {
 interface AnalyticsResponse {
   success: boolean
   data: AnalyticsData
+}
+
+// Minimal shape of a session record used by the resume-session banner
+interface InProgressSession {
+  id: string
+  eventId: string
+  guestName: string
+  guestEmail: string | null
+  templateId: string | null
+  startedAt: string | null
+  event: { id: string; name: string }
+}
+
+interface SessionsListResponse {
+  success: boolean
+  data: InProgressSession[]
+  total: number
 }
 
 // ─── Status Badge Helper ─────────────────────────────────────────────────────
@@ -495,9 +513,11 @@ function GettingStartedCard({
 // ─── Main Dashboard Page ─────────────────────────────────────────────────────
 
 export default function DashboardPage() {
+  const store = useAppStore()
   const { setCurrentPage } = useAppStore()
   const { data: session } = useSession()
   const currentRole = (session?.user as any)?.role as string | undefined
+  const currentOrgId = (session?.user as any)?.organizationId as string | undefined
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
     // Client-only component; the card itself only renders after analytics load
     // (client fetch), so there is no SSR render to mismatch against.
@@ -526,6 +546,36 @@ export default function DashboardPage() {
   })
 
   const analytics = data?.data
+
+  // ── In-progress session lookup (resume-session banner) ────────────────
+  // Sessions started via Go Live that were never completed stay IN_PROGRESS,
+  // so on refresh we surface them here instead of orphaning the live session.
+  const inProgressParams = new URLSearchParams({ page: '1', limit: '20', status: 'IN_PROGRESS' })
+  if (currentRole) inProgressParams.set('userRole', currentRole)
+  if (currentOrgId) inProgressParams.set('userOrgId', currentOrgId)
+
+  const { data: inProgressData } = useQuery<SessionsListResponse>({
+    queryKey: ['sessions', 'in-progress', currentRole, currentOrgId],
+    queryFn: () => fetch(`/api/sessions?${inProgressParams.toString()}`).then((r) => r.json()),
+    retry: 2,
+  })
+
+  const inProgressSession = inProgressData?.data?.[0] ?? null
+
+  function resumeSession(s: InProgressSession) {
+    store.setActiveSession({
+      id: s.id,
+      guestName: s.guestName,
+      guestEmail: s.guestEmail ?? null,
+      eventId: s.eventId,
+      templateId: s.templateId ?? null,
+    })
+    if (s.templateId) {
+      store.setSelectedTemplateId(s.templateId)
+    }
+    store.setSelectedEventId(s.eventId)
+    store.setCurrentPage('live-display')
+  }
 
   // Determine which stats to show based on role
   const isSuperAdmin = currentRole === 'SUPER_ADMIN'
@@ -644,6 +694,36 @@ export default function DashboardPage() {
           Overview of your photobooth management system.
         </p>
       </div>
+
+      {/* ── Resume Session Banner ───────────────────────────────────── */}
+      {inProgressSession && (
+        <Card className="border-amber-300 dark:border-amber-700 bg-gradient-to-br from-amber-50/80 to-orange-50/40 dark:from-amber-950/40 dark:to-orange-950/20 shadow-sm">
+          <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center gap-3 sm:justify-between">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-amber-400 to-orange-600 shadow-sm">
+                <Radio className="size-5 text-white" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold">You have a session in progress</p>
+                <p className="text-xs text-muted-foreground truncate">
+                  {inProgressSession.guestName}
+                  {inProgressSession.event?.name ? ` · ${inProgressSession.event.name}` : ''}
+                  {inProgressSession.startedAt
+                    ? ` · started ${format(new Date(inProgressSession.startedAt), 'MMM d, h:mm a')}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+            <Button
+              onClick={() => resumeSession(inProgressSession)}
+              className="gap-2 shrink-0 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+            >
+              <ArrowRight className="size-4" />
+              Resume session
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       {/* ── Getting Started Checklist ───────────────────────────────────── */}
       {!isLoading && !isError && analytics && !onboardingDismissed && (

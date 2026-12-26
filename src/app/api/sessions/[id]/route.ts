@@ -2,14 +2,9 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg } from '@/lib/auth';
+import { SESSION_STATUSES, SESSION_TRANSITIONS } from '@/lib/status';
 
-const VALID_STATUSES = ['SCHEDULED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'];
-const STATUS_TRANSITIONS: Record<string, string[]> = {
-  SCHEDULED: ['IN_PROGRESS', 'CANCELLED'],
-  IN_PROGRESS: ['COMPLETED', 'CANCELLED'],
-  COMPLETED: [],
-  CANCELLED: [],
-};
+const VALID_STATUSES: string[] = [...SESSION_STATUSES];
 
 export async function GET(
   request: NextRequest,
@@ -80,8 +75,8 @@ export async function PUT(
     if (status && !VALID_STATUSES.includes(status)) {
       return errorResponse(`Status must be one of: ${VALID_STATUSES.join(', ')}`, 400);
     }
-    if (status && !STATUS_TRANSITIONS[existing.status]?.includes(status)) {
-      return errorResponse(`Cannot transition from ${existing.status} to ${status}. Allowed: ${STATUS_TRANSITIONS[existing.status]?.join(', ') || 'none'}`, 400);
+    if (status && !SESSION_TRANSITIONS[existing.status]?.includes(status)) {
+      return errorResponse(`Cannot transition from ${existing.status} to ${status}. Allowed: ${SESSION_TRANSITIONS[existing.status]?.join(', ') || 'none'}`, 400);
     }
 
     const updateData: any = {};
@@ -148,8 +143,8 @@ export async function PATCH(
     if (!VALID_STATUSES.includes(status)) {
       return errorResponse(`Status must be one of: ${VALID_STATUSES.join(', ')}`, 400);
     }
-    if (!STATUS_TRANSITIONS[existing.status]?.includes(status)) {
-      return errorResponse(`Cannot transition from ${existing.status} to ${status}. Allowed: ${STATUS_TRANSITIONS[existing.status]?.join(', ') || 'none'}`, 400);
+    if (!SESSION_TRANSITIONS[existing.status]?.includes(status)) {
+      return errorResponse(`Cannot transition from ${existing.status} to ${status}. Allowed: ${SESSION_TRANSITIONS[existing.status]?.join(', ') || 'none'}`, 400);
     }
 
     const updateData: any = { status };

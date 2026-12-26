@@ -57,6 +57,10 @@ import {
   Radio,
 } from 'lucide-react'
 import Image from 'next/image'
+import {
+  SESSION_TRANSITIONS as STATUS_TRANSITIONS,
+  SESSION_STATUS_LABELS as STATUS_LABELS,
+} from '@/lib/status'
 
 // --- Types ---
 interface SessionEvent {
@@ -111,19 +115,8 @@ interface PaginatedResponse {
 }
 
 // --- Status helpers ---
-const STATUS_TRANSITIONS: Record<string, string[]> = {
-  SCHEDULED: ['IN_PROGRESS', 'CANCELLED'],
-  IN_PROGRESS: ['COMPLETED', 'CANCELLED'],
-  COMPLETED: [],
-  CANCELLED: [],
-}
-
-const STATUS_LABELS: Record<string, string> = {
-  SCHEDULED: 'Scheduled',
-  IN_PROGRESS: 'In Progress',
-  COMPLETED: 'Completed',
-  CANCELLED: 'Cancelled',
-}
+// STATUS_TRANSITIONS / STATUS_LABELS are imported from '@/lib/status'
+// (single source of truth shared with the API routes).
 
 function StatusBadge({ status }: { status: string }) {
   const variants: Record<string, 'secondary' | 'default' | 'destructive' | 'outline'> = {

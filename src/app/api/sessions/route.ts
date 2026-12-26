@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse, paginateRequest, getSearchParams } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg, getOrgScope } from '@/lib/auth';
+import { SESSION_STATUSES } from '@/lib/status';
 
 export async function GET(request: NextRequest) {
   try {
@@ -63,7 +64,7 @@ export async function POST(request: NextRequest) {
       return errorResponse('Guest name is required', 400);
     }
 
-    const validStatuses = ['SCHEDULED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'];
+    const validStatuses: string[] = [...SESSION_STATUSES];
     if (status && !validStatuses.includes(status)) {
       return errorResponse(`Status must be one of: ${validStatuses.join(', ')}`, 400);
     }

@@ -2,16 +2,17 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg } from '@/lib/auth';
+import { QUEUE_STATUSES, QUEUE_TRANSITIONS } from '@/lib/status';
 
-const VALID_STATUSES = ['WAITING', 'NOTIFIED', 'ACTIVE', 'COMPLETED', 'SKIPPED', 'CANCELLED'];
-const STATUS_TRANSITIONS: Record<string, string[]> = {
-  WAITING: ['NOTIFIED', 'ACTIVE', 'SKIPPED', 'CANCELLED'],
-  NOTIFIED: ['ACTIVE', 'SKIPPED', 'CANCELLED'],
-  ACTIVE: ['COMPLETED', 'SKIPPED', 'CANCELLED'],
-  COMPLETED: [],
-  SKIPPED: [],
-  CANCELLED: [],
-};
+const VALID_STATUSES: string[] = [...QUEUE_STATUSES];
+
+/** Server-side single-ACTIVE guard: only one entry per event may be ACTIVE. */
+async function hasOtherActiveEntry(eventId: string, entryId: string): Promise<boolean> {
+  const activeCount = await db.queueEntry.count({
+    where: { eventId, status: 'ACTIVE', id: { not: entryId } },
+  });
+  return activeCount > 0;
+}
 
 export async function GET(
   request: NextRequest,
@@ -97,8 +98,12 @@ export async function PUT(
       }
     }
     if (status) {
-      if (!STATUS_TRANSITIONS[existing.status]?.includes(status)) {
-        return errorResponse(`Cannot transition from ${existing.status} to ${status}. Allowed: ${STATUS_TRANSITIONS[existing.status]?.join(', ') || 'none'}`, 400);
+      if (!QUEUE_TRANSITIONS[existing.status]?.includes(status)) {
+        return errorResponse(`Cannot transition from ${existing.status} to ${status}. Allowed: ${QUEUE_TRANSITIONS[existing.status]?.join(', ') || 'none'}`, 400);
+      }
+      // Single-ACTIVE exclusivity per event
+      if (status === 'ACTIVE' && existing.status !== 'ACTIVE' && await hasOtherActiveEntry(existing.eventId, existing.id)) {
+        return errorResponse('Another guest is already active for this event. Complete or cancel their session first.', 409);
       }
       updateData.status = status;
       if (status === 'NOTIFIED') updateData.notifiedAt = new Date();
@@ -155,8 +160,12 @@ export async function PATCH(
     if (!VALID_STATUSES.includes(status)) {
       return errorResponse(`Status must be one of: ${VALID_STATUSES.join(', ')}`, 400);
     }
-    if (!STATUS_TRANSITIONS[existing.status]?.includes(status)) {
-      return errorResponse(`Cannot transition from ${existing.status} to ${status}. Allowed: ${STATUS_TRANSITIONS[existing.status]?.join(', ') || 'none'}`, 400);
+    if (!QUEUE_TRANSITIONS[existing.status]?.includes(status)) {
+      return errorResponse(`Cannot transition from ${existing.status} to ${status}. Allowed: ${QUEUE_TRANSITIONS[existing.status]?.join(', ') || 'none'}`, 400);
+    }
+    // Single-ACTIVE exclusivity per event
+    if (status === 'ACTIVE' && existing.status !== 'ACTIVE' && await hasOtherActiveEntry(existing.eventId, existing.id)) {
+      return errorResponse('Another guest is already active for this event. Complete or cancel their session first.', 409);
     }
 
     const updateData: any = { status };

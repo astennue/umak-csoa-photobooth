@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSession } from 'next-auth/react'
 import { toast } from 'sonner'
@@ -39,6 +39,7 @@ import {
   TabsList,
   TabsTrigger,
 } from '@/components/ui/tabs'
+import { Switch } from '@/components/ui/switch'
 import {
   ListOrdered,
   Plus,
@@ -54,7 +55,14 @@ import {
   Mail,
   Phone,
   Radio,
+  Megaphone,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react'
+import {
+  QUEUE_TRANSITIONS as STATUS_TRANSITIONS,
+  QUEUE_STATUS_LABELS as STATUS_LABELS,
+} from '@/lib/status'
 
 // --- Types ---
 interface QueueEvent {
@@ -98,29 +106,19 @@ interface PaginatedResponse {
 }
 
 // --- Status helpers ---
-const STATUS_TRANSITIONS: Record<string, string[]> = {
-  WAITING: ['NOTIFIED', 'ACTIVE', 'SKIPPED', 'CANCELLED'],
-  NOTIFIED: ['ACTIVE', 'SKIPPED', 'CANCELLED'],
-  ACTIVE: ['COMPLETED', 'SKIPPED', 'CANCELLED'],
-  COMPLETED: [],
-  SKIPPED: [],
-  CANCELLED: [],
-}
-
-const STATUS_LABELS: Record<string, string> = {
-  WAITING: 'Waiting',
-  NOTIFIED: 'Notified',
-  ACTIVE: 'Active',
-  COMPLETED: 'Completed',
-  SKIPPED: 'Skipped',
-  CANCELLED: 'Cancelled',
-}
+// STATUS_TRANSITIONS / STATUS_LABELS are imported from '@/lib/status'
+// (single source of truth shared with the API routes).
 
 const BOARD_COLUMNS = [
   { key: 'WAITING', label: 'Waiting', statuses: ['WAITING', 'NOTIFIED'] },
   { key: 'ACTIVE', label: 'Active', statuses: ['ACTIVE'] },
   { key: 'COMPLETED', label: 'Completed', statuses: ['COMPLETED', 'SKIPPED', 'CANCELLED'] },
 ]
+
+// localStorage key for the "Auto-notify next guest" toggle (default: off)
+const AUTO_NOTIFY_KEY = 'umak-queue-auto-notify-next'
+// Fetch limit for the queue board (server caps at 200)
+const QUEUE_FETCH_LIMIT = 200
 
 function QueueStatusBadge({ status }: { status: string }) {
   const colorClasses: Record<string, string> = {
@@ -170,17 +168,72 @@ const emptyForm: QueueFormData = {
   phone: '',
 }
 
+// --- Reorder helpers ---
+// Entries that can be reordered: anything still waiting in line (WAITING or
+// NOTIFIED) — once active/completed the position is locked in.
+function isReorderable(entry: QueueEntry): boolean {
+  return entry.status === 'WAITING' || entry.status === 'NOTIFIED'
+}
+
+// 44px (h-11) square icon buttons keep the reorder controls touch-friendly.
+function ReorderButtons({
+  entry,
+  onMove,
+  canMoveUp,
+  canMoveDown,
+  disabled,
+}: {
+  entry: QueueEntry
+  onMove: (entry: QueueEntry, dir: 1 | -1) => void
+  canMoveUp: boolean
+  canMoveDown: boolean
+  disabled: boolean
+}) {
+  return (
+    <div className="flex items-center gap-0.5">
+      <button
+        type="button"
+        aria-label={`Move ${entry.name} up in queue`}
+        title="Move up"
+        disabled={!canMoveUp || disabled}
+        onClick={() => onMove(entry, -1)}
+        className="inline-flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors disabled:pointer-events-none disabled:opacity-30"
+      >
+        <ChevronUp className="size-4" />
+      </button>
+      <button
+        type="button"
+        aria-label={`Move ${entry.name} down in queue`}
+        title="Move down"
+        disabled={!canMoveDown || disabled}
+        onClick={() => onMove(entry, 1)}
+        className="inline-flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors disabled:pointer-events-none disabled:opacity-30"
+      >
+        <ChevronDown className="size-4" />
+      </button>
+    </div>
+  )
+}
+
 // --- Queue Card for Board View ---
 function QueueCard({
   entry,
   onStatusChange,
   onGoLive,
   goLivePending,
+  onMove,
+  canMoveUp,
+  canMoveDown,
+  reorderPending,
 }: {
   entry: QueueEntry
   onStatusChange: (id: string, status: string) => void
   onGoLive: (entry: QueueEntry) => void
   goLivePending: boolean
+  onMove: (entry: QueueEntry, dir: 1 | -1) => void
+  canMoveUp: boolean
+  canMoveDown: boolean
+  reorderPending: boolean
 }) {
   const transitions = STATUS_TRANSITIONS[entry.status] || []
   const isTerminal = transitions.length === 0
@@ -191,7 +244,18 @@ function QueueCard({
         <div className="flex items-start justify-between gap-2 mb-2">
           <div className="min-w-0 flex-1">
             <p className="font-medium text-sm truncate">{entry.name}</p>
-            <p className="text-xs text-muted-foreground">#{entry.position}</p>
+            <div className="flex items-center gap-1">
+              <p className="text-xs text-muted-foreground">#{entry.position}</p>
+              {isReorderable(entry) && (
+                <ReorderButtons
+                  entry={entry}
+                  onMove={onMove}
+                  canMoveUp={canMoveUp}
+                  canMoveDown={canMoveDown}
+                  disabled={reorderPending}
+                />
+              )}
+            </div>
           </div>
           <QueueStatusBadge status={entry.status} />
         </div>
@@ -313,10 +377,29 @@ export default function QueuePage() {
   const [submitting, setSubmitting] = useState(false)
   const [goLivePending, setGoLivePending] = useState(false)
 
-  // Build query params — fetch more for board view
+  // Auto-notify next guest toggle (persisted in localStorage, default off)
+  const [autoNotifyNext, setAutoNotifyNext] = useState(false)
+  useEffect(() => {
+    try {
+      setAutoNotifyNext(localStorage.getItem(AUTO_NOTIFY_KEY) === 'true')
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  function handleToggleAutoNotify(checked: boolean) {
+    setAutoNotifyNext(checked)
+    try {
+      localStorage.setItem(AUTO_NOTIFY_KEY, String(checked))
+    } catch {
+      // ignore
+    }
+  }
+
+  // Build query params — fetch up to 200 entries for the board view
   const queryParams = new URLSearchParams()
   queryParams.set('page', '1')
-  queryParams.set('limit', '50')
+  queryParams.set('limit', String(QUEUE_FETCH_LIMIT))
   const activeEventId = eventFilter === 'all' ? (selectedEventId || '') : eventFilter
   if (activeEventId) queryParams.set('eventId', activeEventId)
   if (currentRole) queryParams.set('userRole', currentRole)
@@ -327,6 +410,8 @@ export default function QueuePage() {
     queryKey: ['queue', activeEventId, currentRole, currentOrgId],
     queryFn: () => fetch(`/api/queue?${queryParams.toString()}`).then(r => r.json()),
     retry: 2,
+    // Keep multiple operators' boards in sync (polling; no socket.io needed)
+    refetchInterval: 15000,
   })
 
   // Fetch events for dropdowns - scoped to org
@@ -394,16 +479,70 @@ export default function QueuePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
       }).then(r => r.json()),
-    onSuccess: (res) => {
+    onSuccess: (res, variables) => {
       if (res.success) {
         toast.success('Status updated', { description: `Queue entry updated to ${STATUS_LABELS[res.data.status] || res.data.status}.` })
         queryClient.invalidateQueries({ queryKey: ['queue'] })
+        // Auto-advance: when an entry is completed and auto-notify is enabled,
+        // call the next guest for the currently selected event.
+        if (variables?.status === 'COMPLETED' && autoNotifyNext && activeEventId) {
+          callNextMutation.mutate()
+        }
       } else {
         toast.error('Error', { description: res.error || 'Failed to update status' })
       }
     },
     onError: () => {
       toast.error('Error', { description: 'Failed to update status' })
+    },
+  })
+
+  // Call Next: notify the lowest-position WAITING guest for the selected event
+  const callNextMutation = useMutation({
+    mutationFn: () =>
+      fetch('/api/queue/call-next', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventId: activeEventId }),
+      }).then(r => r.json()),
+    onSuccess: (res) => {
+      if (res.success) {
+        toast.success('Next guest called', {
+          description: `${res.data.name} is notified (position #${res.data.position}) — use Go Live to start their session.`,
+        })
+        queryClient.invalidateQueries({ queryKey: ['queue'] })
+      } else {
+        toast.error('Error', { description: res.error || 'Failed to call next guest' })
+      }
+    },
+    onError: () => {
+      toast.error('Error', { description: 'Failed to call next guest' })
+    },
+  })
+
+  // Reorder: swap positions with the adjacent waiting entry via PUT (position)
+  const reorderMutation = useMutation({
+    mutationFn: async ({ a, b }: { a: QueueEntry; b: QueueEntry }) => {
+      const resA = await fetch(`/api/queue/${a.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ position: b.position }),
+      }).then(r => r.json())
+      if (!resA.success) throw new Error(resA.error || 'Failed to reorder queue')
+      const resB = await fetch(`/api/queue/${b.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ position: a.position }),
+      }).then(r => r.json())
+      if (!resB.success) throw new Error(resB.error || 'Failed to reorder queue')
+      return true
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['queue'] })
+    },
+    onError: (err: Error) => {
+      toast.error('Error', { description: err.message || 'Failed to reorder queue' })
+      queryClient.invalidateQueries({ queryKey: ['queue'] })
     },
   })
 
@@ -421,50 +560,56 @@ export default function QueuePage() {
     patchStatusMutation.mutate({ id, status })
   }
 
-  // Start Next Guest: create an IN_PROGRESS session for the guest, link it to the
-  // queue entry, set the active session, and jump straight to the Live Display.
+  // Find the adjacent waiting entry (same event, WAITING/NOTIFIED) in `dir`
+  // direction for a position swap.
+  function getReorderNeighbor(entry: QueueEntry, dir: 1 | -1): QueueEntry | null {
+    const peers = entries
+      .filter((e) => e.eventId === entry.eventId && isReorderable(e))
+      .sort((a, b) => a.position - b.position)
+    const idx = peers.findIndex((e) => e.id === entry.id)
+    if (idx === -1) return null
+    return peers[idx + dir] || null
+  }
+
+  function handleMove(entry: QueueEntry, dir: 1 | -1) {
+    const neighbor = getReorderNeighbor(entry, dir)
+    if (!neighbor) return
+    reorderMutation.mutate({ a: entry, b: neighbor })
+  }
+
+  // Start Next Guest: atomically create an IN_PROGRESS session for the guest and
+  // mark the queue entry ACTIVE via a single go-live endpoint (previously this
+  // was two separate requests that could leave an orphan session behind).
   async function handleGoLive(entry: QueueEntry) {
     setGoLivePending(true)
     try {
-      // 1. Create the session (IN_PROGRESS starts the clock)
-      const sessRes = await fetch('/api/sessions', {
+      const res = await fetch(`/api/queue/${entry.id}/go-live`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          eventId: entry.eventId,
-          guestName: entry.name,
-          guestEmail: entry.email || null,
-          guestPhone: entry.phone || null,
-          status: 'IN_PROGRESS',
-          notes: `From queue #${entry.position}`,
-        }),
+        body: JSON.stringify({}),
       })
-      const sessJson = await sessRes.json()
-      if (!sessJson.success) {
-        toast.error('Error', { description: sessJson.error || 'Failed to create session' })
+      const json = await res.json()
+      if (!json.success) {
+        toast.error('Error', { description: json.error || 'Failed to start guest session' })
         return
       }
-      const newSession = sessJson.data
+      const { session } = json.data as { session: any; entry: any }
 
-      // 2. Mark the queue entry ACTIVE and link the session
-      await fetch(`/api/queue/${entry.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'ACTIVE', sessionId: newSession.id }),
-      })
-
-      // 3. Set app context and navigate to the live display
+      // Set app context and navigate to the live display
       store.setActiveSession({
-        id: newSession.id,
-        guestName: newSession.guestName,
-        guestEmail: newSession.guestEmail,
-        eventId: newSession.eventId,
-        templateId: newSession.templateId ?? null,
+        id: session.id,
+        guestName: session.guestName,
+        guestEmail: session.guestEmail ?? null,
+        eventId: session.eventId,
+        templateId: session.templateId ?? null,
       })
-      store.setSelectedEventId(newSession.eventId)
+      if (session.templateId) {
+        store.setSelectedTemplateId(session.templateId)
+      }
+      store.setSelectedEventId(session.eventId)
       queryClient.invalidateQueries({ queryKey: ['queue'] })
       queryClient.invalidateQueries({ queryKey: ['sessions'] })
-      toast.success('Guest is live!', { description: `Session for "${entry.name}" started — opening Live Display.` })
+      toast.success('Guest is live!', { description: `Session for "${session.guestName}" started — opening Live Display.` })
       store.setCurrentPage('live-display')
     } catch {
       toast.error('Error', { description: 'Failed to start guest session' })
@@ -512,7 +657,39 @@ export default function QueuePage() {
 
       {/* Filters & View Toggle */}
       <Card className="border-l-4 border-l-emerald-500">
-        <CardContent className="p-4">
+        <CardContent className="p-4 space-y-4">
+          {/* Call Next + Auto-notify controls */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:justify-between">
+            <div className="flex items-center gap-3 flex-wrap">
+              <Button
+                onClick={() => callNextMutation.mutate()}
+                disabled={!activeEventId || callNextMutation.isPending}
+                className="h-11 gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+                aria-label="Call the next guest to the booth"
+              >
+                <Megaphone className="size-4" />
+                Call Next Guest
+              </Button>
+              <div className="flex items-center gap-2">
+                <Switch
+                  id="auto-notify-next"
+                  checked={autoNotifyNext}
+                  onCheckedChange={handleToggleAutoNotify}
+                  aria-label="Automatically notify the next guest when the active guest completes"
+                />
+                <Label
+                  htmlFor="auto-notify-next"
+                  className="text-xs text-muted-foreground cursor-pointer select-none"
+                >
+                  Auto-notify next guest
+                </Label>
+              </div>
+            </div>
+            {!activeEventId && (
+              <p className="text-xs text-muted-foreground">Select an event to call the next guest.</p>
+            )}
+          </div>
+
           <div className="flex flex-col sm:flex-row gap-4 items-end">
             <div className="flex-1 min-w-0">
               <Label className="text-xs text-muted-foreground mb-1.5 block">Event</Label>
@@ -543,6 +720,13 @@ export default function QueuePage() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Truncation hint — the board fetches up to 200 entries per event */}
+      {queueData && queueData.total > entries.length && (
+        <p className="text-xs text-muted-foreground">
+          Showing first {entries.length} of {queueData.total} queue entries — use the event filter to narrow the list.
+        </p>
+      )}
 
       {/* Board View */}
       {viewMode === 'board' && (
@@ -587,6 +771,10 @@ export default function QueuePage() {
                           onStatusChange={handleStatusChange}
                           onGoLive={handleGoLive}
                           goLivePending={goLivePending}
+                          onMove={handleMove}
+                          canMoveUp={!!getReorderNeighbor(entry, -1)}
+                          canMoveDown={!!getReorderNeighbor(entry, 1)}
+                          reorderPending={reorderMutation.isPending}
                         />
                       ))}
                     </div>
@@ -640,6 +828,7 @@ export default function QueuePage() {
                   <TableHeader>
                     <TableRow>
                       <TableHead className="w-16">#</TableHead>
+                      <TableHead className="w-28">Order</TableHead>
                       <TableHead>Name</TableHead>
                       <TableHead className="hidden md:table-cell">Email</TableHead>
                       <TableHead className="hidden lg:table-cell">Phone</TableHead>
@@ -657,6 +846,19 @@ export default function QueuePage() {
                         <TableRow key={entry.id} className="hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20">
                           <TableCell className="font-mono text-muted-foreground">
                             {entry.position}
+                          </TableCell>
+                          <TableCell>
+                            {isReorderable(entry) ? (
+                              <ReorderButtons
+                                entry={entry}
+                                onMove={handleMove}
+                                canMoveUp={!!getReorderNeighbor(entry, -1)}
+                                canMoveDown={!!getReorderNeighbor(entry, 1)}
+                                disabled={reorderMutation.isPending}
+                              />
+                            ) : (
+                              <span className="text-xs text-muted-foreground">—</span>
+                            )}
                           </TableCell>
                           <TableCell className="font-medium">{entry.name}</TableCell>
                           <TableCell className="hidden md:table-cell text-muted-foreground text-sm">

@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
-import { successResponse, errorResponse, paginateRequest, getSearchParams } from '@/lib/api-utils';
+import { successResponse, errorResponse, getSearchParams } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg, getOrgScope } from '@/lib/auth';
 
 export async function GET(request: NextRequest) {
@@ -10,8 +10,12 @@ export async function GET(request: NextRequest) {
       return errorResponse('Unauthorized', 401);
     }
 
-    const { page, limit, skip } = paginateRequest(request);
+    // Note: parsed manually (instead of paginateRequest) so the queue board can
+    // fetch up to 200 entries at once and avoid silently truncating large queues.
     const searchParams = getSearchParams(request);
+    const page = Math.max(1, parseInt(searchParams.get('page') || '1') || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(searchParams.get('limit') || '20') || 20));
+    const skip = (page - 1) * limit;
     const eventId = searchParams.get('eventId') || '';
     const status = searchParams.get('status') || '';
 
@@ -72,29 +76,35 @@ export async function POST(request: NextRequest) {
       return errorResponse('You can only add to queue for events in your organization', 403);
     }
 
-    // Auto-assign next position
-    const maxPosition = await db.queueEntry.findFirst({
-      where: { eventId, status: { in: ['WAITING', 'NOTIFIED', 'ACTIVE'] } },
-      orderBy: { position: 'desc' },
-      select: { position: true },
-    });
+    // Auto-assign next position transactionally (read-then-write was prone to
+    // duplicate positions under concurrent inserts; Serializable isolation plus
+    // Prisma's automatic retry on serialization conflicts fixes that).
+    const entry = await db.$transaction(async (tx) => {
+      const maxPosition = await tx.queueEntry.findFirst({
+        where: { eventId, status: { in: ['WAITING', 'NOTIFIED', 'ACTIVE'] } },
+        orderBy: { position: 'desc' },
+        select: { position: true },
+      });
 
-    const position = (maxPosition?.position || 0) + 1;
+      const position = (maxPosition?.position || 0) + 1;
 
-    const entry = await db.queueEntry.create({
-      data: {
-        eventId,
-        sessionId: sessionId?.trim() || null,
-        name: name.trim(),
-        email: email?.trim() || null,
-        phone: phone?.trim() || null,
-        position,
-        status: 'WAITING',
-      },
-      include: {
-        event: { select: { id: true, name: true } },
-        queueSession: { select: { id: true, guestName: true } },
-      },
+      return tx.queueEntry.create({
+        data: {
+          eventId,
+          sessionId: sessionId?.trim() || null,
+          name: name.trim(),
+          email: email?.trim() || null,
+          phone: phone?.trim() || null,
+          position,
+          status: 'WAITING',
+        },
+        include: {
+          event: { select: { id: true, name: true } },
+          queueSession: { select: { id: true, guestName: true } },
+        },
+      });
+    }, {
+      isolationLevel: 'Serializable',
     });
 
     return successResponse(entry, 201);
