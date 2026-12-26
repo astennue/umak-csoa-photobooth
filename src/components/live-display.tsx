@@ -41,6 +41,9 @@ import {
   Copy,
   Loader2,
   CircleCheck,
+  Hourglass,
+  Frame,
+  Clapperboard,
 } from 'lucide-react'
 import QRCodeLib from 'qrcode'
 import { toast } from 'sonner'
@@ -74,6 +77,7 @@ import {
   printViaHiddenIframe,
   loadPrintPrefs,
   savePrintPrefs,
+  blobToDataUrl,
   DEFAULT_PRINT_OPTIONS,
   PRINT_MEDIA_LABELS,
   type PrintOptions,
@@ -121,9 +125,65 @@ interface TemplateData {
   includeGif?: boolean
   printAuto?: boolean
   emailAuto?: boolean
+  emailStatic?: boolean
+  emailBoomerang?: boolean
+  retakeLimit?: number
   qrCode?: boolean
   active?: boolean
   event?: { id: string; name: string }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Guided flow (queue / Go-Live session mode) — stage machine         */
+/* ------------------------------------------------------------------ */
+
+type GuidedStage =
+  | 'TEMPLATE_SELECT'
+  | 'AWAITING_CONFIRM'
+  | 'START_COUNTDOWN'
+  | 'CAPTURING'
+  | 'PREVIEW'
+  | 'FINAL'
+
+interface LiveFlowSettings {
+  countdown: number
+  templateTimeout: number
+  maxRetakes: number
+}
+
+const DEFAULT_LIVE_FLOW_SETTINGS: LiveFlowSettings = {
+  countdown: 5,
+  templateTimeout: 0,
+  maxRetakes: 2,
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms))
+}
+
+/** Source crop + destination mapping for object-cover style canvas drawing. */
+function drawCover(
+  ctx: CanvasRenderingContext2D,
+  src: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+  mirrored: boolean
+) {
+  if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return
+  const scale = Math.max(dstW / srcW, dstH / srcH)
+  const drawW = srcW * scale
+  const drawH = srcH * scale
+  const dx = (dstW - drawW) / 2
+  const dy = (dstH - drawH) / 2
+  ctx.save()
+  if (mirrored) {
+    ctx.translate(dstW, 0)
+    ctx.scale(-1, 1)
+  }
+  ctx.drawImage(src, dx, dy, drawW, drawH)
+  ctx.restore()
 }
 
 /* ------------------------------------------------------------------ */
@@ -212,6 +272,29 @@ export default function LiveDisplay() {
   const [finishingSession, setFinishingSession] = useState(false)
   const [showFinishConfirm, setShowFinishConfirm] = useState(false)
 
+  // ── Guided flow state (stage machine) ──
+  const [guidedStage, setGuidedStage] = useState<GuidedStage | null>(null)
+  const [liveFlowSettings, setLiveFlowSettings] = useState<LiveFlowSettings>(DEFAULT_LIVE_FLOW_SETTINGS)
+  const [templateSelectRemaining, setTemplateSelectRemaining] = useState<number | null>(null)
+  const [templateTimeUp, setTemplateTimeUp] = useState(false)
+  const [startCountdownRemaining, setStartCountdownRemaining] = useState<number | null>(null)
+  const [eventName, setEventName] = useState<string | null>(null)
+  // Slot-indexed captured photos for the guided flow (null = slot not yet filled)
+  const [guidedPhotos, setGuidedPhotos] = useState<(string | null)[]>([])
+  const [activeSlotIdx, setActiveSlotIdx] = useState<number | null>(null)
+  const [frameCountdown, setFrameCountdown] = useState<number | null>(null)
+  const [frameNumber, setFrameNumber] = useState(0)
+  const [frameTotal, setFrameTotal] = useState(0)
+  const [slotFlash, setSlotFlash] = useState(false)
+  const [retakesUsed, setRetakesUsed] = useState(0)
+  const [showRetakeDialog, setShowRetakeDialog] = useState(false)
+  const [retakeMode, setRetakeMode] = useState<'whole' | 'specific' | null>(null)
+  const [retakeSelectedSlots, setRetakeSelectedSlots] = useState<number[]>([])
+  const [stripImgDims, setStripImgDims] = useState<{ w: number; h: number }>({ w: 600, h: 1800 })
+  const [stripBox, setStripBox] = useState<{ w: number; h: number } | null>(null)
+  const [boomerangUploading, setBoomerangUploading] = useState(false)
+  const [boomerangShareUrl, setBoomerangShareUrl] = useState<string | null>(null)
+
   // ── Print options state (media size + copies; remembered per template) ──
   const [showPrintOptions, setShowPrintOptions] = useState(false)
   const [printMedia, setPrintMedia] = useState<PrintMediaSize>(DEFAULT_PRINT_OPTIONS.media)
@@ -225,6 +308,12 @@ export default function LiveDisplay() {
   // ── Derived: is a virtual background active? ──
   const currentBg = allBackgrounds.find((b) => b.id === selectedBg)
   const isVirtualBgActive = currentBg && currentBg.type !== 'none'
+
+  // ── Guided flow: active whenever a queue/Go-Live session is live ──
+  // (free capture mode — no session — keeps the old full-screen camera UI)
+  // NOTE: explicit `boolean` annotation so TypeScript does NOT narrow
+  // `activeSession` to null inside the non-guided JSX branches.
+  const guidedMode: boolean = !!activeSession
 
   // ── Template derived values ──
   const templatePlaceholders = useMemo(
@@ -328,6 +417,17 @@ export default function LiveDisplay() {
   const boomerangTokenRef = useRef(0)
   const pingPongVideoARef = useRef<HTMLVideoElement>(null)
   const pingPongVideoBRef = useRef<HTMLVideoElement>(null)
+
+  // ── Guided flow refs ──
+  const guidedPhotosRef = useRef<(string | null)[]>([])
+  const guidedCaptureCancelledRef = useRef(false)
+  const guidedCaptureStartedRef = useRef(false)
+  const guidedTemplateSelectAutoRef = useRef(false)
+  const manualCaptureResolveRef = useRef<(() => void) | null>(null)
+  const slotCanvasRef = useRef<HTMLCanvasElement>(null)
+  const slotAnimRef = useRef<number>(0)
+  const stripStageAreaRef = useRef<HTMLDivElement>(null)
+  const guidedBoomerangStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // ── Keep refs in sync ──
   useEffect(() => { cameraActiveRef.current = cameraActive }, [cameraActive])
@@ -1151,7 +1251,7 @@ export default function LiveDisplay() {
   // band is appended below the strip. Returns the final image (with QR) — or
   // the clean image if sharing fails, so print/email/download is never blocked.
   const createShareWithQr = useCallback(
-    async (cleanDataUrl: string): Promise<string> => {
+    async (cleanDataUrl: string, photosOverride?: string[]): Promise<string> => {
       if (!selectedTemplate) return cleanDataUrl
       setCreatingShare(true)
       try {
@@ -1190,7 +1290,7 @@ export default function LiveDisplay() {
             stripUrl: selectedTemplate.stripImageUrl || selectedTemplate.frameUrl || null,
             overlayUrl: selectedTemplate.overlayUrl || null,
             placeholdersRaw: selectedTemplate.placeholders,
-            photos: templatePhotos,
+            photos: photosOverride ?? templatePhotos,
             qrDataUrl,
           })
         } else {
@@ -1276,8 +1376,10 @@ export default function LiveDisplay() {
   }, [selectedTemplate, guestEmail])
 
   // ── Check if all slots filled (auto-generate composite) ──
+  // NOTE: skipped in guided mode (active session) — the guided stage machine
+  // builds the composite itself after the capture sequence completes.
   useEffect(() => {
-    if (!selectedTemplate || !allSlotsFilled || autoCapturing) return
+    if (!selectedTemplate || !allSlotsFilled || autoCapturing || guidedMode) return
     // Small delay to let state settle
     const timer = setTimeout(() => {
       generateComposite()
@@ -1425,6 +1527,8 @@ export default function LiveDisplay() {
         body: JSON.stringify({
           photoDataUrl: photoData,
           templateName: selectedTemplate?.name,
+          templateId: selectedTemplate?.id,
+          eventId: activeSession?.eventId ?? selectedEventId ?? undefined,
           copies: prefs.copies,
           sessionId: activeSession?.id,
         }),
@@ -1432,11 +1536,25 @@ export default function LiveDisplay() {
       const json = await res.json()
       if (json.success || json.data?.success) {
         toast.success('Print job sent!', { duration: 2000 })
+        // Reliability tracking: PATCH the persisted PrintJob row through its
+        // lifecycle (PRINTING → DONE/FAILED) so staff can audit print health.
+        const printJobId: string | undefined = json?.data?.printJobId ?? json?.printJobId
+        const patchPrintJob = (status: 'PRINTING' | 'DONE' | 'FAILED', error?: string) => {
+          if (!printJobId) return Promise.resolve()
+          return fetch(`/api/print/${printJobId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status, ...(error ? { error } : {}) }),
+          }).catch(() => { /* status tracking is best-effort */ })
+        }
+        await patchPrintJob('PRINTING')
         // Open the print dialog with correctly sized @page CSS via a hidden iframe.
         try {
           await printViaHiddenIframe(buildPrintHtml(photoData, prefs))
+          patchPrintJob('DONE')
         } catch (printErr) {
           console.warn('[handlePrint] Print dialog failed:', printErr)
+          patchPrintJob('FAILED', printErr instanceof Error ? printErr.message : 'Print dialog failed')
           toast.error('Could not open the print dialog. The print job is still archived.')
         }
       } else {
@@ -1451,7 +1569,7 @@ export default function LiveDisplay() {
     } finally {
       setPrintingPhoto(false)
     }
-  }, [compositeImage, selectedTemplate?.name, selectedTemplate?.id, activeSession?.id])
+  }, [compositeImage, selectedTemplate?.name, selectedTemplate?.id, activeSession?.id, selectedEventId])
 
   // ── Confirm print from the options panel (persists prefs, then prints) ──
   const confirmPrintOptions = useCallback(() => {
@@ -1584,6 +1702,21 @@ export default function LiveDisplay() {
       setShareInfo(null)
       setShareQrDataUrl(null)
       setShowPrintOptions(false)
+      // Guided flow cleanup
+      setGuidedStage(null)
+      setGuidedPhotos([])
+      guidedPhotosRef.current = []
+      setRetakesUsed(0)
+      setRetakeMode(null)
+      setRetakeSelectedSlots([])
+      setShowRetakeDialog(false)
+      setTemplateTimeUp(false)
+      setTemplateSelectRemaining(null)
+      setStartCountdownRemaining(null)
+      setActiveSlotIdx(null)
+      setFrameCountdown(null)
+      setBoomerangShareUrl(null)
+      setBoomerangUploading(false)
       // Discard any in-flight boomerang recording + revoke blob URLs
       boomerangDiscardRef.current = true
       if (mediaRecorderRef.current?.state === 'recording') {
@@ -1675,14 +1808,16 @@ export default function LiveDisplay() {
   // Once both clips exist (forward WebM + reversed WebM), alternate them:
   // forward plays, then the reversed copy plays, looping forever. When the
   // reversed clip is unavailable the forward <video> simply loops on its own.
+  // Runs on the legacy composite dialog AND the guided FINAL stage.
   useEffect(() => {
-    if (!showComposite || !boomerangUrl || !boomerangReversedUrl) return
+    if (!showComposite && guidedStage !== 'FINAL') return
+    if (!boomerangUrl || !boomerangReversedUrl) return
     const videoA = pingPongVideoARef.current
     const videoB = pingPongVideoBRef.current
     if (!videoA || !videoB) return
     const destroy = createPingPongPlayer(videoA, videoB)
     return destroy
-  }, [showComposite, boomerangUrl, boomerangReversedUrl])
+  }, [showComposite, guidedStage, boomerangUrl, boomerangReversedUrl])
 
   // ── Custom background upload ──
   const handleCustomBgUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1746,6 +1881,707 @@ export default function LiveDisplay() {
     setTimerMode(modes[(currentIdx + 1) % modes.length])
   }, [timerMode])
 
+  /* ================================================================== */
+  /*  GUIDED FLOW (queue / Go-Live session mode) — stage machine        */
+  /*  TEMPLATE_SELECT → AWAITING_CONFIRM → START_COUNTDOWN →            */
+  /*  CAPTURING → PREVIEW → FINAL                                       */
+  /* ================================================================== */
+
+  const retakeLimit = selectedTemplate?.retakeLimit ?? liveFlowSettings.maxRetakes
+  const canRetakeNow = retakesUsed < retakeLimit
+  const stripUrl = selectedTemplate?.stripImageUrl || selectedTemplate?.frameUrl || null
+  const activeSlotPh = activeSlotIdx !== null ? photoPlaceholders[activeSlotIdx] ?? null : null
+
+  // ── Fetch live-flow settings once per session (fail-soft to defaults) ──
+  useEffect(() => {
+    if (!activeSession) return
+    let cancelled = false
+    fetch('/api/settings/live-flow')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (cancelled || !json?.data) return
+        const d = json.data
+        setLiveFlowSettings({
+          countdown: typeof d.countdown === 'number' ? d.countdown : DEFAULT_LIVE_FLOW_SETTINGS.countdown,
+          templateTimeout: typeof d.templateTimeout === 'number' ? d.templateTimeout : DEFAULT_LIVE_FLOW_SETTINGS.templateTimeout,
+          maxRetakes: typeof d.maxRetakes === 'number' ? d.maxRetakes : DEFAULT_LIVE_FLOW_SETTINGS.maxRetakes,
+        })
+      })
+      .catch(() => { /* fail-soft: keep defaults */ })
+    return () => { cancelled = true }
+  }, [activeSession?.id])
+
+  // ── Resolve the event name for the guided header ──
+  useEffect(() => {
+    if (!activeSession?.eventId) {
+      setEventName(null)
+      return
+    }
+    let cancelled = false
+    fetch(`/api/events/${activeSession.eventId}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => { if (!cancelled) setEventName(json?.data?.name ?? null) })
+      .catch(() => { if (!cancelled) setEventName(null) })
+    return () => { cancelled = true }
+  }, [activeSession?.eventId])
+
+  // ── Guided mode: start the camera automatically when the session goes live ──
+  useEffect(() => {
+    if (guidedMode && !cameraActive && !cameraError) startCamera()
+  }, [guidedMode, cameraActive, cameraError, startCamera])
+
+  // ── Init the guided stage machine when a session goes live ──
+  useEffect(() => {
+    if (guidedMode && guidedStage === null) {
+      guidedTemplateSelectAutoRef.current = true
+      setGuidedStage('TEMPLATE_SELECT')
+      setTemplateTimeUp(false)
+      setTemplateSelectRemaining(liveFlowSettings.templateTimeout > 0 ? liveFlowSettings.templateTimeout : null)
+    }
+    if (!guidedMode && guidedStage !== null) {
+      setGuidedStage(null)
+    }
+     
+  }, [guidedMode, guidedStage])
+
+  // ── Start the template idle timer once settings arrive (if not started) ──
+  useEffect(() => {
+    if (
+      guidedStage === 'TEMPLATE_SELECT' &&
+      !templateTimeUp &&
+      templateSelectRemaining === null &&
+      liveFlowSettings.templateTimeout > 0
+    ) {
+      setTemplateSelectRemaining(liveFlowSettings.templateTimeout)
+    }
+  }, [guidedStage, templateTimeUp, templateSelectRemaining, liveFlowSettings.templateTimeout])
+
+  // ── Template select idle countdown tick ──
+  useEffect(() => {
+    if (guidedStage !== 'TEMPLATE_SELECT' || templateTimeUp) return
+    if (templateSelectRemaining === null) return
+    if (templateSelectRemaining <= 0) {
+      setTemplateTimeUp(true)
+      return
+    }
+    const t = setTimeout(() => {
+      setTemplateSelectRemaining((r) => (r === null ? null : r - 1))
+    }, 1000)
+    return () => clearTimeout(t)
+  }, [guidedStage, templateTimeUp, templateSelectRemaining])
+
+  // ── A template pre-selected from the Templates page auto-advances ──
+  useEffect(() => {
+    if (!guidedMode || guidedStage !== 'TEMPLATE_SELECT' || !selectedTemplate) return
+    if (!guidedTemplateSelectAutoRef.current) return
+    guidedTemplateSelectAutoRef.current = false
+    const n = parsePlaceholders(selectedTemplate.placeholders).filter((p) => p.type !== 'qr').length
+    if (guidedPhotosRef.current.length !== n) {
+      guidedPhotosRef.current = new Array(n).fill(null)
+      setGuidedPhotos([...guidedPhotosRef.current])
+    }
+    setGuidedStage('AWAITING_CONFIRM')
+     
+  }, [guidedMode, guidedStage, selectedTemplate])
+
+  // ── Load the strip image natural dimensions (aspect-correct display) ──
+  useEffect(() => {
+    if (!stripUrl) {
+      const layout = (selectedTemplate?.layout ?? '').toLowerCase()
+      if (layout.includes('4x6') || layout.includes('6x4')) {
+        setStripImgDims({ w: 1800, h: 1200 })
+      } else {
+        setStripImgDims({ w: 600, h: 1800 })
+      }
+      return
+    }
+    let cancelled = false
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => {
+      if (cancelled) return
+      setStripImgDims({ w: img.naturalWidth || 600, h: img.naturalHeight || 1800 })
+    }
+    img.onerror = () => {
+      if (cancelled) return
+      setStripImgDims({ w: 600, h: 1800 })
+    }
+    img.src = stripUrl
+    return () => { cancelled = true }
+  }, [stripUrl, selectedTemplate?.layout])
+
+  // ── Letterbox the strip display rect inside the stage area ──
+  useEffect(() => {
+    const el = stripStageAreaRef.current
+    if (!el) {
+      setStripBox(null)
+      return
+    }
+    const update = () => {
+      const cw = el.clientWidth
+      const ch = el.clientHeight
+      if (cw <= 0 || ch <= 0) return
+      const aspect = stripImgDims.w / Math.max(1, stripImgDims.h)
+      let w = ch * aspect
+      let h = ch
+      if (w > cw) {
+        w = cw
+        h = cw / aspect
+      }
+      setStripBox({ w: Math.max(40, Math.floor(w)), h: Math.max(40, Math.floor(h)) })
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [guidedStage, stripImgDims])
+
+  // ── Pixel dimensions for the live slot canvas (matches the slot aspect) ──
+  const slotCanvasPixelSize = useMemo(() => {
+    if (!activeSlotPh) return { w: 320, h: 240 }
+    const aspectWH =
+      (stripImgDims.w * (activeSlotPh.width / 100)) /
+      Math.max(1, stripImgDims.h * (activeSlotPh.height / 100))
+    const w = 480
+    const h = Math.min(1280, Math.max(2, Math.round(w / Math.max(0.05, aspectWH))))
+    return { w, h }
+  }, [activeSlotPh, stripImgDims])
+
+  // ── Draw the composed live camera feed into the active slot canvas ──
+  const drawSlotLive = useCallback(() => {
+    const canvas = slotCanvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const cw = canvas.width
+    const ch = canvas.height
+    ctx.clearRect(0, 0, cw, ch)
+    if (isVirtualBgActiveRef.current && canvasRef.current && cameraActiveRef.current) {
+      // Virtual background active — the composite canvas already has the
+      // background + mirror flip baked in.
+      drawCover(ctx, canvasRef.current, canvasRef.current.width, canvasRef.current.height, cw, ch, false)
+    } else if (videoRef.current && videoRef.current.readyState >= 2 && cameraActiveRef.current) {
+      drawCover(
+        ctx,
+        videoRef.current,
+        videoRef.current.videoWidth || DEFAULT_VIDEO_WIDTH,
+        videoRef.current.videoHeight || DEFAULT_VIDEO_HEIGHT,
+        cw,
+        ch,
+        mirrorVideoRef.current
+      )
+    } else {
+      ctx.fillStyle = '#0c0a09'
+      ctx.fillRect(0, 0, cw, ch)
+    }
+  }, [])
+
+  // ── Slot live-feed render loop (CAPTURING + START_COUNTDOWN only) ──
+  useEffect(() => {
+    if (guidedStage !== 'CAPTURING' && guidedStage !== 'START_COUNTDOWN') return
+    const loop = () => {
+      drawSlotLive()
+      slotAnimRef.current = requestAnimationFrame(loop)
+    }
+    slotAnimRef.current = requestAnimationFrame(loop)
+    return () => {
+      if (slotAnimRef.current) {
+        cancelAnimationFrame(slotAnimRef.current)
+        slotAnimRef.current = 0
+      }
+    }
+  }, [guidedStage, drawSlotLive])
+
+  // ── Guided boomerang recording (whole capture stage, hard cap 12s) ──
+  const stopGuidedBoomerangRecording = useCallback(() => {
+    if (guidedBoomerangStopTimerRef.current) {
+      clearTimeout(guidedBoomerangStopTimerRef.current)
+      guidedBoomerangStopTimerRef.current = null
+    }
+    const rec = mediaRecorderRef.current
+    if (rec && rec.state === 'recording') {
+      try { rec.stop() } catch { /* ignore */ }
+    }
+  }, [])
+
+  const startGuidedBoomerangRecording = useCallback(() => {
+    if (!selectedTemplate || selectedTemplate.includeGif === false) return
+    setRecordingBoomerang(true)
+    recordedChunksRef.current = []
+    boomerangDiscardRef.current = false
+    boomerangTokenRef.current += 1
+
+    let mirrorLoop: { stream: MediaStream; stop: () => void } | null = null
+    let sourceStream: MediaStream | null = null
+
+    try {
+      // Prefer the composed canvas stream (background + mirror baked in);
+      // otherwise use the offscreen mirrored canvas so the flip is recorded.
+      if (isVirtualBgActiveRef.current && canvasRef.current) {
+        sourceStream = canvasRef.current.captureStream(30)
+      } else if (videoRef.current && videoRef.current.readyState >= 2) {
+        mirrorLoop = createMirrorCanvasStream(videoRef.current, {
+          mirrored: mirrorVideoRef.current,
+          fps: 30,
+        })
+        sourceStream = mirrorLoop?.stream ?? streamRef.current
+      } else {
+        sourceStream = streamRef.current
+      }
+      if (!sourceStream) throw new Error('No video source available')
+
+      const mediaRecorder = new MediaRecorder(sourceStream, {
+        mimeType: 'video/webm;codecs=vp8',
+      })
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data.size > 0) recordedChunksRef.current.push(e.data)
+      }
+      mediaRecorder.onstop = () => {
+        try { mirrorLoop?.stop() } catch { /* ignore */ }
+        const discard = boomerangDiscardRef.current
+        boomerangDiscardRef.current = false
+        const blob = new Blob(discard ? [] : recordedChunksRef.current, { type: 'video/webm' })
+        if (discard || blob.size === 0) {
+          setRecordingBoomerang(false)
+          return
+        }
+        setBoomerangBlob(blob)
+        const url = URL.createObjectURL(blob)
+        setBoomerangUrl(url)
+        setRecordingBoomerang(false)
+        // Ping-pong reversed copy (best effort — falls back to forward loop)
+        const recordingToken = boomerangTokenRef.current
+        setBoomerangReversing(true)
+        createReversedClipUrl(url)
+          .then((reversed) => {
+            if (boomerangDiscardRef.current || recordingToken !== boomerangTokenRef.current) {
+              if (reversed) URL.revokeObjectURL(reversed.url)
+              return
+            }
+            setBoomerangReversedUrl(reversed?.url ?? null)
+          })
+          .finally(() => setBoomerangReversing(false))
+      }
+      mediaRecorderRef.current = mediaRecorder
+      mediaRecorder.start()
+      // Hard cap the recording at 12 seconds (whole capture stage).
+      guidedBoomerangStopTimerRef.current = setTimeout(() => {
+        guidedBoomerangStopTimerRef.current = null
+        const rec = mediaRecorderRef.current
+        if (rec && rec.state === 'recording') {
+          try { rec.stop() } catch { /* ignore */ }
+        }
+      }, 12000)
+    } catch {
+      try { mirrorLoop?.stop() } catch { /* ignore */ }
+      setRecordingBoomerang(false)
+    }
+  }, [selectedTemplate])
+
+  // ── Write a captured frame into a guided slot (and sync templatePhotos) ──
+  const setSlotPhoto = useCallback((idx: number, dataUrl: string) => {
+    const next = [...guidedPhotosRef.current]
+    while (next.length <= idx) next.push(null)
+    next[idx] = dataUrl
+    guidedPhotosRef.current = next
+    setGuidedPhotos(next)
+    setTemplatePhotos(next.filter((p): p is string => !!p))
+  }, [])
+
+  // ── Manual capture: the capture button resolves the waiting sequence ──
+  const pressGuidedCapture = useCallback(() => {
+    const resolve = manualCaptureResolveRef.current
+    manualCaptureResolveRef.current = null
+    resolve?.()
+  }, [])
+
+  // ── Cancel the guided capture sequence (back to AWAITING_CONFIRM) ──
+  const cancelGuidedCapture = useCallback(() => {
+    guidedCaptureCancelledRef.current = true
+    pressGuidedCapture()
+    stopGuidedBoomerangRecording()
+    setFrameCountdown(null)
+    setActiveSlotIdx(null)
+    guidedCaptureStartedRef.current = false
+    setGuidedStage('AWAITING_CONFIRM')
+    toast.info('Capture cancelled')
+  }, [pressGuidedCapture, stopGuidedBoomerangRecording])
+
+  // ── Build the composite for the guided flow (legacy auto-email skipped —
+  //    the guided FINAL stage uses emailStatic/emailBoomerang instead) ──
+  const generateGuidedComposite = useCallback(async () => {
+    if (!selectedTemplate) return
+    const photos = guidedPhotosRef.current.filter((p): p is string => !!p)
+    try {
+      const cleanDataUrl = await buildComposite({
+        stripUrl: selectedTemplate.stripImageUrl || selectedTemplate.frameUrl || null,
+        overlayUrl: selectedTemplate.overlayUrl || null,
+        placeholdersRaw: selectedTemplate.placeholders,
+        photos,
+      })
+      let finalImage = cleanDataUrl
+      if (selectedTemplate.qrCode !== false) {
+        finalImage = await createShareWithQr(cleanDataUrl, photos)
+      }
+      setCompositeImage(finalImage)
+      if (selectedTemplate.printAuto) {
+        handlePrint(finalImage)
+      }
+    } catch (err: unknown) {
+      console.error('[generateGuidedComposite] Error:', err)
+      const msg = String((err as Error)?.message || '')
+      if (msg.includes('CORS') || msg.toLowerCase().includes('taint')) {
+        toast.error('Failed to build the photo strip (CORS issue with the template image).')
+      } else {
+        toast.error('Failed to build the photo strip')
+      }
+    } finally {
+      guidedCaptureStartedRef.current = false
+      setGuidedStage('PREVIEW')
+    }
+  }, [selectedTemplate, createShareWithQr, handlePrint])
+
+  // ── The guided capture sequence (auto timer or manual button per frame) ──
+  const runGuidedCapture = useCallback(async (slots: number[]) => {
+    if (!selectedTemplate || slots.length === 0) {
+      guidedCaptureStartedRef.current = false
+      setGuidedStage('PREVIEW')
+      return
+    }
+    const isAuto = selectedTemplate.captureMode === 'auto'
+    const delay = Math.max(1, Math.min(15, selectedTemplate.captureDelay ?? 3))
+
+    guidedCaptureCancelledRef.current = false
+    setFrameTotal(slots.length)
+    setFrameNumber(0)
+    setActiveSlotIdx(slots[0])
+    startGuidedBoomerangRecording()
+
+    for (let i = 0; i < slots.length; i++) {
+      const idx = slots[i]
+      if (guidedCaptureCancelledRef.current) break
+      setActiveSlotIdx(idx)
+      setFrameNumber(i + 1)
+
+      if (isAuto) {
+        // Per-frame countdown (template.captureDelay) shown on the active slot
+        for (let c = delay; c > 0; c--) {
+          if (guidedCaptureCancelledRef.current) break
+          setFrameCountdown(c)
+          await sleepMs(1000)
+        }
+        setFrameCountdown(null)
+      } else {
+        // Manual mode — wait for the facilitator to press the capture button
+        setFrameCountdown(null)
+        await new Promise<void>((resolve) => { manualCaptureResolveRef.current = resolve })
+      }
+
+      if (guidedCaptureCancelledRef.current) break
+
+      const dataUrl = captureSinglePhoto()
+      if (dataUrl) {
+        setSlotFlash(true)
+        setTimeout(() => setSlotFlash(false), 350)
+        setSlotPhoto(idx, dataUrl)
+        toast.success(`Frame ${i + 1}/${slots.length} captured!`, { duration: 1200 })
+      } else {
+        toast.error(`Frame ${i + 1}: camera not ready — frame skipped`)
+      }
+
+      // Brief settle pause between frames
+      if (i < slots.length - 1) {
+        await sleepMs(450)
+      }
+    }
+
+    setFrameCountdown(null)
+    setActiveSlotIdx(null)
+
+    if (guidedCaptureCancelledRef.current) {
+      guidedCaptureStartedRef.current = false
+      stopGuidedBoomerangRecording()
+      return
+    }
+
+    stopGuidedBoomerangRecording()
+    // Give the recorder a beat to flush the final chunks before preview
+    await sleepMs(250)
+    await generateGuidedComposite()
+  }, [selectedTemplate, captureSinglePhoto, setSlotPhoto, startGuidedBoomerangRecording, stopGuidedBoomerangRecording, generateGuidedComposite])
+
+  // ── Kick off the capture sequence when entering the CAPTURING stage ──
+  useEffect(() => {
+    if (guidedStage !== 'CAPTURING' || guidedCaptureStartedRef.current) return
+    guidedCaptureStartedRef.current = true
+    if (guidedPhotosRef.current.length !== photoPlaceholders.length) {
+      guidedPhotosRef.current = new Array(photoPlaceholders.length).fill(null)
+      setGuidedPhotos([...guidedPhotosRef.current])
+    }
+    const slots = photoPlaceholders
+      .map((_, i) => i)
+      .filter((i) => !guidedPhotosRef.current[i])
+    if (slots.length === 0) {
+      guidedCaptureStartedRef.current = false
+      setGuidedStage('PREVIEW')
+      return
+    }
+    runGuidedCapture(slots)
+     
+  }, [guidedStage, runGuidedCapture, photoPlaceholders.length])
+
+  // ── START_COUNTDOWN tick → CAPTURING ──
+  useEffect(() => {
+    if (guidedStage !== 'START_COUNTDOWN') return
+    setActiveSlotIdx(0)
+    const total = liveFlowSettings.countdown
+    if (total <= 0) {
+      setStartCountdownRemaining(null)
+      setGuidedStage('CAPTURING')
+      return
+    }
+    let r = total
+    setStartCountdownRemaining(r)
+    const iv = setInterval(() => {
+      r -= 1
+      if (r <= 0) {
+        clearInterval(iv)
+        setStartCountdownRemaining(null)
+        setGuidedStage('CAPTURING')
+      } else {
+        setStartCountdownRemaining(r)
+      }
+    }, 1000)
+    return () => clearInterval(iv)
+  }, [guidedStage, liveFlowSettings.countdown])
+
+  // ── Guided template selection (Stage 1) ──
+  const guidedSelectTemplate = useCallback((tpl: TemplateData | null) => {
+    selectTemplate(tpl)
+    setRetakesUsed(0)
+    setRetakeMode(null)
+    setRetakeSelectedSlots([])
+    setShowRetakeDialog(false)
+    if (tpl) {
+      const n = parsePlaceholders(tpl.placeholders).filter((p) => p.type !== 'qr').length
+      guidedPhotosRef.current = new Array(n).fill(null)
+      setGuidedPhotos([...guidedPhotosRef.current])
+      setGuidedStage('AWAITING_CONFIRM')
+    } else {
+      guidedPhotosRef.current = []
+      setGuidedPhotos([])
+      setTemplateTimeUp(false)
+      setTemplateSelectRemaining(liveFlowSettings.templateTimeout > 0 ? liveFlowSettings.templateTimeout : null)
+      setGuidedStage('TEMPLATE_SELECT')
+    }
+  }, [selectTemplate, liveFlowSettings.templateTimeout])
+
+  // ── 'Change template' back button (Stage 2 → Stage 1) ──
+  const backToTemplateSelect = useCallback(() => {
+    guidedTemplateSelectAutoRef.current = false
+    setTemplateTimeUp(false)
+    setTemplateSelectRemaining(liveFlowSettings.templateTimeout > 0 ? liveFlowSettings.templateTimeout : null)
+    setGuidedStage('TEMPLATE_SELECT')
+  }, [liveFlowSettings.templateTimeout])
+
+  // ── Begin a retake (whole session or specific frames) — counts as 1 ──
+  const beginGuidedRetake = useCallback((mode: 'whole' | 'specific', selected: number[]) => {
+    setShowRetakeDialog(false)
+    setRetakeMode(null)
+    setRetakeSelectedSlots([])
+    setRetakesUsed((n) => n + 1)
+    if (activeSession?.id) {
+      // Persist the retake increment server-side (best-effort)
+      fetch(`/api/sessions/${activeSession.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ retakeUsed: true }),
+      }).catch(() => { /* server tracks it; local state already incremented */ })
+    }
+    // Clear previous outputs (composite/QR/boomerang)
+    retakePhotos()
+    if (mode === 'whole') {
+      guidedPhotosRef.current = guidedPhotosRef.current.map(() => null)
+    } else {
+      guidedPhotosRef.current = guidedPhotosRef.current.map((p, i) => (selected.includes(i) ? null : p))
+    }
+    setGuidedPhotos([...guidedPhotosRef.current])
+    setTemplatePhotos(guidedPhotosRef.current.filter((p): p is string => !!p))
+    setGuidedStage('CAPTURING')
+  }, [activeSession?.id, retakePhotos])
+
+  // ── Boomerang email: upload the webm as a video share, then mail the link ──
+  const emailBoomerangToGuest = useCallback(async (email: string) => {
+    if (!boomerangBlob || !email) return
+    setBoomerangUploading(true)
+    try {
+      // 1. Upload the boomerang webm (25 MB API limit; 12s 480p is 1-4 MB)
+      const videoDataUrl = await blobToDataUrl(boomerangBlob)
+      const res = await fetch('/api/photo-shares', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mediaType: 'video', videoDataUrl, sessionId: activeSession?.id }),
+      })
+      const json = await res.json()
+      const payload = json?.data ?? json
+      if (!res.ok || !payload?.shareUrl) {
+        throw new Error(payload?.error || 'Boomerang upload failed')
+      }
+      setBoomerangShareUrl(payload.shareUrl)
+
+      // 2. Email the share link to the guest (mailer renders links as buttons)
+      const mailRes = await fetch('/api/email/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: email,
+          subject: 'Your boomerang video!',
+          message:
+            (activeSession?.guestName ? `Hi ${activeSession.guestName}! ` : '') +
+            'Here is your boomerang video from the UMak CSOA Photobooth. ' +
+            `Download it here: ${payload.shareUrl}`,
+          photoDataUrl: compositeImage ?? '',
+          templateName: selectedTemplate?.name,
+          sessionId: activeSession?.id,
+        }),
+      })
+      const mailJson = await mailRes.json()
+      if (mailJson?.success || mailJson?.data?.success) {
+        toast.success('Boomerang video sent to email!', { duration: 3000 })
+      } else {
+        const errMsg =
+          typeof mailJson?.error === 'string'
+            ? mailJson.error
+            : (mailJson?.error?.message || mailJson?.data?.error || mailJson?.data?.note || 'Email could not be sent')
+        toast.error(`Email could not be sent: ${errMsg}`, { duration: 6000 })
+      }
+    } catch (err: any) {
+      // Upload failed — keep the download-only fallback and surface the reason
+      toast.error(`Boomerang email skipped: ${err?.message || 'upload failed'}`, { duration: 6000 })
+    } finally {
+      setBoomerangUploading(false)
+    }
+  }, [boomerangBlob, activeSession, compositeImage, selectedTemplate?.name])
+
+  // ── 'Looks good!' → FINAL (+ honest auto-emails per template config) ──
+  const enterFinalStage = useCallback(() => {
+    setGuidedStage('FINAL')
+    const email = guestEmail.trim()
+    if (!email) return
+    if (compositeImage && selectedTemplate?.emailStatic !== false) {
+      handleEmail(email, compositeImage)
+    }
+    if (boomerangBlob && selectedTemplate?.emailBoomerang !== false) {
+      emailBoomerangToGuest(email)
+    }
+  }, [guestEmail, compositeImage, selectedTemplate, boomerangBlob, handleEmail, emailBoomerangToGuest])
+
+  // ── Template timer staff helpers ──
+  const extendTemplateTimer = useCallback(() => {
+    setTemplateTimeUp(false)
+    setTemplateSelectRemaining(30)
+  }, [])
+
+  const useFirstAvailableTemplate = useCallback(() => {
+    if (templates.length === 0) {
+      toast.error('No templates are available')
+      return
+    }
+    guidedSelectTemplate(templates[0])
+  }, [templates, guidedSelectTemplate])
+
+  // ── Strip renderer shared by stages 2/3/4 — the strip design image is the
+  //    show; the live camera feed renders INSIDE the active photo slot. ──
+  const renderGuidedStrip = (opts: { live: boolean }) => {
+    const stripStyle: React.CSSProperties = stripBox
+      ? { width: stripBox.w, height: stripBox.h }
+      : { width: 170, height: 510 }
+    return (
+      <div
+        className="relative shadow-2xl overflow-hidden bg-stone-800 rounded-md ring-1 ring-white/10"
+        style={stripStyle}
+      >
+        {stripUrl ? (
+          <img
+            src={stripUrl}
+            alt={`${selectedTemplate?.name ?? 'Template'} photo strip design`}
+            className="absolute inset-0 w-full h-full object-contain"
+            draggable={false}
+          />
+        ) : (
+          <div className="absolute inset-0 bg-stone-800" />
+        )}
+        {photoPlaceholders.map((ph, i) => {
+          const filled = !!guidedPhotos[i]
+          const isActive = opts.live && activeSlotIdx === i && !filled
+          return (
+            <div
+              key={i}
+              className="absolute overflow-hidden"
+              style={{
+                left: `${ph.x}%`,
+                top: `${ph.y}%`,
+                width: `${ph.width}%`,
+                height: `${ph.height}%`,
+                borderRadius: `${ph.borderRadius ?? 0}px`,
+                backgroundColor: filled || isActive || ph.type === 'qr' ? 'transparent' : 'rgba(0,0,0,0.35)',
+                border:
+                  ph.type === 'qr'
+                    ? '2px solid rgba(45,212,191,0.7)'
+                    : filled
+                      ? '2px solid rgba(52,211,153,0.9)'
+                      : isActive
+                        ? '2px solid rgba(255,255,255,0.9)'
+                        : '1px solid rgba(255,255,255,0.25)',
+              }}
+            >
+              {ph.type === 'qr' ? (
+                <span className="w-full h-full flex flex-col items-center justify-center text-white/70 gap-0.5">
+                  <QrCode className="size-4" />
+                  <span className="text-[9px] font-bold tracking-wide">QR</span>
+                </span>
+              ) : filled ? (
+                <>
+                  <img
+                    src={guidedPhotos[i] ?? undefined}
+                    alt={`Captured frame ${i + 1}`}
+                    className="absolute inset-0 w-full h-full object-cover"
+                    draggable={false}
+                  />
+                  <span className="absolute top-1 right-1 size-5 rounded-full bg-emerald-500 border-2 border-white flex items-center justify-center shadow-md">
+                    <Check className="size-3 text-white" />
+                  </span>
+                </>
+              ) : isActive ? (
+                <>
+                  {/* Live camera feed composed INSIDE the active slot */}
+                  <canvas
+                    ref={slotCanvasRef}
+                    width={slotCanvasPixelSize.w}
+                    height={slotCanvasPixelSize.h}
+                    className="absolute inset-0 w-full h-full"
+                  />
+                  {frameCountdown !== null && (
+                    <span className="absolute inset-0 flex items-center justify-center">
+                      <span className="size-12 md:size-16 rounded-full bg-black/70 border-4 border-white/70 flex items-center justify-center text-2xl md:text-4xl font-black text-white tabular-nums">
+                        {frameCountdown}
+                      </span>
+                    </span>
+                  )}
+                  {slotFlash && <span className="absolute inset-0 bg-white" />}
+                </>
+              ) : (
+                <span className="w-full h-full flex items-center justify-center text-white/60 text-lg font-bold">
+                  {i + 1}
+                </span>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
   return (
     <div ref={containerRef} className="absolute inset-0 flex flex-col bg-black">
       {/* ── Main Camera View ── */}
@@ -1755,8 +2591,8 @@ export default function LiveDisplay() {
           className="absolute inset-0 w-full h-full object-cover"
           style={{
             transform: mirrorVideo ? 'scaleX(-1)' : 'none',
-            zIndex: !cameraActive ? -1 : isVirtualBgActive ? 0 : 1,
-            opacity: cameraActive ? 1 : 0,
+            zIndex: guidedMode ? -3 : !cameraActive ? -1 : isVirtualBgActive ? 0 : 1,
+            opacity: guidedMode ? 0 : cameraActive ? 1 : 0,
             pointerEvents: cameraActive ? 'auto' : 'none',
           }}
           playsInline
@@ -1767,8 +2603,10 @@ export default function LiveDisplay() {
           ref={canvasRef}
           className="absolute inset-0 w-full h-full object-cover"
           style={{
-            zIndex: isVirtualBgActive && cameraActive ? 1 : -1,
+            zIndex: guidedMode ? -3 : isVirtualBgActive && cameraActive ? 1 : -1,
+            opacity: guidedMode ? 0 : 1,
             display: isVirtualBgActive && cameraActive ? 'block' : 'none',
+            pointerEvents: 'none',
           }}
         />
 
@@ -1803,6 +2641,677 @@ export default function LiveDisplay() {
             >
               Try Again
             </Button>
+          </div>
+        ) : guidedMode ? (
+          /* ══════════════════════════════════════════════════════════════
+             GUIDED FLOW — queue / Go-Live session mode stage machine
+             (free capture mode without a session keeps the old UI below)
+             ══════════════════════════════════════════════════════════════ */
+          <div className="absolute inset-0 z-10 flex flex-col bg-stone-950">
+            {/* Guided header — guest + event + stage controls */}
+            <div className="flex items-center justify-between gap-3 px-3 py-2.5 border-b border-white/10 bg-black/50 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex items-center gap-1.5 rounded-full bg-red-600 px-3 py-1 shrink-0">
+                  <span className="inline-block h-2 w-2 rounded-full bg-white animate-pulse" />
+                  <span className="text-xs font-bold text-white">LIVE</span>
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-white truncate leading-tight">
+                    {activeSession?.guestName || 'Guest'}
+                  </p>
+                  <p className="text-[11px] text-stone-400 truncate">
+                    {eventName || 'Photobooth session'}
+                    {selectedTemplate ? ` — ${selectedTemplate.name}` : ''}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="text-white/80 hover:text-white hover:bg-white/20 h-9 w-9 rounded-full"
+                  onClick={() => setMirrorVideo(!mirrorVideo)}
+                  title={mirrorVideo ? 'Unmirror' : 'Mirror'}
+                >
+                  <RotateCcw className="size-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="text-white/80 hover:text-white hover:bg-white/20 h-9 w-9 rounded-full"
+                  onClick={toggleFullscreen}
+                  title="Fullscreen"
+                >
+                  {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+                </Button>
+                {showFinishSession && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="text-white/80 hover:text-emerald-400 hover:bg-white/20 h-9 w-9 rounded-full"
+                    onClick={() => setShowFinishConfirm(true)}
+                    disabled={finishingSession}
+                    title="Finish session — save to gallery and complete"
+                  >
+                    {finishingSession ? <Loader2 className="size-4 animate-spin" /> : <CircleCheck className="size-4" />}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {/* ── Stage 1: TEMPLATE_SELECT — full-screen template picker ── */}
+            {guidedStage === 'TEMPLATE_SELECT' && (
+              <div className="relative flex-1 min-h-0 flex flex-col">
+                <div className="px-4 pt-4 pb-2 text-center shrink-0">
+                  <h2 className="text-xl md:text-2xl font-bold text-white flex items-center justify-center gap-2">
+                    <LayoutTemplate className="size-5 text-emerald-400" />
+                    Choose your template
+                  </h2>
+                  <p className="text-sm text-stone-400 mt-1">
+                    Welcome{activeSession?.guestName ? `, ${activeSession.guestName}` : ''}
+                    {eventName ? ` to ${eventName}` : ''} — pick the photo strip design you want.
+                  </p>
+                  {liveFlowSettings.templateTimeout > 0 && !templateTimeUp && templateSelectRemaining !== null && (
+                    <div className="inline-flex items-center gap-1.5 mt-2 rounded-full bg-amber-500/20 border border-amber-500/40 px-3 py-1">
+                      <Hourglass className="size-3.5 text-amber-300" />
+                      <span className="text-xs font-semibold text-amber-200 tabular-nums">
+                        Time to choose: {templateSelectRemaining}s
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  className="flex-1 min-h-0 overflow-y-auto px-4 pb-4"
+                  style={{ scrollbarWidth: 'thin', scrollbarColor: 'rgba(255,255,255,0.15) transparent' }}
+                >
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 pb-2 max-w-5xl mx-auto">
+                    {templates.map((tpl) => {
+                      const isActive = selectedTemplate?.id === tpl.id
+                      const phCount = parsePlaceholders(tpl.placeholders).filter((p) => p.type !== 'qr').length
+                      return (
+                        <button
+                          key={tpl.id}
+                          onClick={() => guidedSelectTemplate(tpl)}
+                          className={`flex flex-col rounded-xl border-2 p-3 transition-all duration-150 cursor-pointer text-left ${
+                            isActive
+                              ? 'border-emerald-400 bg-emerald-400/10 shadow-lg shadow-emerald-400/10'
+                              : 'border-white/10 bg-white/5 hover:bg-white/10 hover:border-white/20'
+                          }`}
+                        >
+                          <div
+                            className="w-full rounded-lg overflow-hidden border border-white/10 bg-stone-800 mb-2 relative flex items-center justify-center"
+                            style={{ aspectRatio: '2/3' }}
+                          >
+                            {tpl.stripImageUrl ? (
+                              <img
+                                src={tpl.stripImageUrl}
+                                alt={tpl.name}
+                                className="max-w-full max-h-full w-auto h-auto object-contain"
+                              />
+                            ) : (
+                              <LayoutTemplate className="size-8 text-white/20" />
+                            )}
+                            {isActive && (
+                              <div className="absolute top-1.5 right-1.5 size-5 rounded-full bg-emerald-500 flex items-center justify-center shadow-md">
+                                <Check className="size-3 text-white" />
+                              </div>
+                            )}
+                            {tpl.captureMode === 'auto' && (
+                              <div className="absolute top-1.5 left-1.5 flex items-center gap-0.5 rounded-full bg-amber-500/90 px-1.5 py-0.5">
+                                <Play className="size-2.5 text-white" />
+                                <span className="text-[9px] font-bold text-white">AUTO</span>
+                              </div>
+                            )}
+                          </div>
+                          <span className="text-sm font-medium text-white truncate">{tpl.name}</span>
+                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                            {tpl.layout && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/10 text-stone-300">{tpl.layout}</span>
+                            )}
+                            <span
+                              className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
+                                tpl.captureMode === 'auto' ? 'bg-amber-500/20 text-amber-300' : 'bg-white/10 text-stone-400'
+                              }`}
+                            >
+                              {tpl.captureMode === 'auto' ? 'Auto' : 'Manual'}
+                            </span>
+                            {phCount > 0 && (
+                              <span className="text-[10px] text-stone-500">
+                                {phCount} photo{phCount > 1 ? 's' : ''}
+                              </span>
+                            )}
+                          </div>
+                          {tpl.description && (
+                            <p className="text-[11px] text-stone-500 mt-1 line-clamp-2">{tpl.description}</p>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {templates.length === 0 && (
+                    <div className="flex flex-col items-center justify-center py-12 text-center">
+                      <LayoutTemplate className="size-12 text-stone-600 mb-3" />
+                      <p className="text-sm text-stone-400">No templates available</p>
+                      <p className="text-xs text-stone-500 mt-1">Please ask the facilitator to create a template first.</p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Time is up overlay — staff continue controls */}
+                {templateTimeUp && (
+                  <div className="absolute inset-0 z-20 bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center gap-4 p-6 text-center">
+                    <div className="size-20 rounded-full bg-amber-500/15 border-2 border-amber-500/40 flex items-center justify-center">
+                      <Hourglass className="size-10 text-amber-400" />
+                    </div>
+                    <h3 className="text-xl font-bold text-white">Time is up</h3>
+                    <p className="text-sm text-stone-400 max-w-sm">
+                      Please ask the facilitator to continue.
+                    </p>
+                    <div className="flex flex-col sm:flex-row gap-2 mt-2">
+                      <Button
+                        onClick={extendTemplateTimer}
+                        variant="outline"
+                        className="gap-2 border-white/20 text-white hover:bg-white/10"
+                      >
+                        <Hourglass className="size-4" />
+                        Extend 30 seconds
+                      </Button>
+                      <Button
+                        onClick={useFirstAvailableTemplate}
+                        className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white"
+                        disabled={templates.length === 0}
+                      >
+                        <Clapperboard className="size-4" />
+                        Use first available template
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ── Stage 2: AWAITING_CONFIRM — facilitator starts the shoot ── */}
+            {guidedStage === 'AWAITING_CONFIRM' && selectedTemplate && (
+              <div className="flex-1 min-h-0 flex flex-col items-center">
+                <div ref={stripStageAreaRef} className="flex-1 min-h-0 w-full flex items-center justify-center p-3 md:p-5">
+                  {renderGuidedStrip({ live: false })}
+                </div>
+                <div className="shrink-0 w-full px-4 pb-4 pt-1 flex flex-col items-center gap-3 bg-gradient-to-t from-black/60 to-transparent">
+                  <p className="text-sm text-stone-300 flex items-center gap-2">
+                    <Loader2 className="size-4 animate-spin text-emerald-400" />
+                    Waiting for facilitator to start...
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <Button
+                      size="lg"
+                      onClick={() => setGuidedStage('START_COUNTDOWN')}
+                      className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-base px-8 h-12 rounded-full shadow-lg shadow-emerald-900/50"
+                    >
+                      <Clapperboard className="size-5" />
+                      Facilitator: Start Photoshoot
+                    </Button>
+                    <Button
+                      size="lg"
+                      variant="outline"
+                      onClick={backToTemplateSelect}
+                      className="gap-2 border-white/20 text-white hover:bg-white/10 h-12 px-6 rounded-full"
+                    >
+                      <ArrowLeft className="size-4" />
+                      Change template
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ── Stage 3: START_COUNTDOWN — big countdown before capture ── */}
+            {guidedStage === 'START_COUNTDOWN' && selectedTemplate && (
+              <div className="flex-1 min-h-0 flex flex-col items-center">
+                <div className="shrink-0 w-full flex items-center justify-center pt-2 px-3">
+                  <div className="rounded-full bg-black/70 border border-white/15 px-4 py-1.5 flex items-center gap-2">
+                    <Clapperboard className="size-3.5 text-emerald-400" />
+                    <span className="text-sm font-semibold text-white">Get ready — photoshoot starting</span>
+                  </div>
+                </div>
+                <div ref={stripStageAreaRef} className="relative flex-1 min-h-0 w-full flex items-center justify-center p-3 md:p-5">
+                  {renderGuidedStrip({ live: true })}
+                  {startCountdownRemaining !== null && startCountdownRemaining > 0 && (
+                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
+                      <div className="size-28 md:size-40 rounded-full bg-black/70 backdrop-blur-sm border-4 border-white/40 flex items-center justify-center">
+                        <span className="text-6xl md:text-8xl font-black text-white tabular-nums">
+                          {startCountdownRemaining}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <div className="shrink-0 pb-3">
+                  <p className="text-xs text-stone-400">Smile! The capture will start automatically.</p>
+                </div>
+              </div>
+            )}
+
+            {/* ── Stage 4: CAPTURING — the strip fills up frame by frame ── */}
+            {guidedStage === 'CAPTURING' && selectedTemplate && (
+              <div className="flex-1 min-h-0 flex flex-col items-center">
+                <div className="shrink-0 w-full flex items-center justify-center gap-2 pt-2 px-3">
+                  <div className="rounded-full bg-black/70 border border-white/15 px-4 py-1.5 flex items-center gap-2">
+                    <Frame className="size-3.5 text-emerald-400" />
+                    <span className="text-sm font-semibold text-white tabular-nums">
+                      Frame {Math.max(1, frameNumber)} / {frameTotal}
+                    </span>
+                    <span className="text-[10px] text-stone-400 uppercase tracking-wide">
+                      {selectedTemplate.captureMode === 'auto' ? 'Auto' : 'Manual'}
+                    </span>
+                  </div>
+                </div>
+                <div ref={stripStageAreaRef} className="flex-1 min-h-0 w-full flex items-center justify-center p-3 md:p-5">
+                  {renderGuidedStrip({ live: true })}
+                </div>
+                <div className="shrink-0 w-full px-4 pb-4 pt-1 flex flex-col items-center gap-2 bg-gradient-to-t from-black/60 to-transparent">
+                  <div className="flex items-center gap-4">
+                    {selectedTemplate.captureMode === 'auto' ? (
+                      <button
+                        onClick={cancelGuidedCapture}
+                        className="size-14 rounded-full bg-red-600 border-4 border-red-400 hover:border-red-300 transition-all duration-150 active:scale-95 shadow-xl shadow-red-900/40 flex items-center justify-center"
+                        aria-label="Cancel capture"
+                      >
+                        <Ban className="size-6 text-white" />
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          onClick={pressGuidedCapture}
+                          className="size-16 rounded-full bg-white border-4 border-white/60 hover:border-white transition-all duration-150 active:scale-95 shadow-xl shadow-white/20"
+                          aria-label="Capture frame now"
+                        />
+                        <button
+                          onClick={cancelGuidedCapture}
+                          className="size-12 rounded-full bg-red-600/80 border-2 border-red-400 hover:border-red-300 flex items-center justify-center"
+                          aria-label="Cancel capture"
+                        >
+                          <Ban className="size-5 text-white" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-stone-400">
+                    {selectedTemplate.captureMode === 'auto'
+                      ? 'Automatic capture — hold your pose!'
+                      : 'Press the white button to take each frame'}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* ── Stage 5: PREVIEW — composite + retake choice ── */}
+            {guidedStage === 'PREVIEW' && (
+              <div className="flex-1 min-h-0 w-full overflow-y-auto flex flex-col items-center justify-center gap-4 p-4">
+                <h2 className="text-xl md:text-2xl font-bold text-white flex items-center gap-2">
+                  <Frame className="size-5 text-emerald-400" />
+                  Your photo strip is ready!
+                </h2>
+                {creatingShare ? (
+                  <div className="flex items-center gap-2 text-sm text-stone-400">
+                    <Loader2 className="size-4 animate-spin" />
+                    Adding QR digital copy...
+                  </div>
+                ) : compositeImage ? (
+                  <div className="rounded-xl border border-white/10 bg-stone-900 p-2 flex items-center justify-center">
+                    <img
+                      src={compositeImage}
+                      alt="Photo strip composite"
+                      className="max-w-full max-h-[50vh] w-auto h-auto"
+                    />
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center gap-2">
+                    <p className="text-sm text-stone-400">The composite image is not available yet.</p>
+                    <Button
+                      variant="outline"
+                      onClick={generateGuidedComposite}
+                      className="gap-2 border-white/20 text-white hover:bg-white/10"
+                    >
+                      <RefreshCw className="size-4" />
+                      Try building it again
+                    </Button>
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button
+                    size="lg"
+                    onClick={enterFinalStage}
+                    disabled={!compositeImage}
+                    className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-6 h-11 rounded-full"
+                  >
+                    <Check className="size-5" />
+                    Looks good!
+                  </Button>
+                  {canRetakeNow ? (
+                    <Button
+                      size="lg"
+                      variant="outline"
+                      onClick={() => {
+                        setRetakeMode(null)
+                        setRetakeSelectedSlots([])
+                        setShowRetakeDialog(true)
+                      }}
+                      className="gap-2 border-white/20 text-white hover:bg-white/10 h-11 px-5 rounded-full"
+                    >
+                      <RefreshCw className="size-4" />
+                      Retake
+                    </Button>
+                  ) : (
+                    <span className="text-xs text-amber-300 bg-amber-500/15 border border-amber-500/30 rounded-full px-3 py-2">
+                      Retake limit reached ({retakeLimit})
+                    </span>
+                  )}
+                  {showFinishSession && (
+                    <Button
+                      size="lg"
+                      onClick={() => setShowFinishConfirm(true)}
+                      disabled={finishingSession}
+                      className="gap-2 bg-stone-700 hover:bg-stone-600 text-white h-11 px-5 rounded-full"
+                    >
+                      {finishingSession ? <Loader2 className="size-4 animate-spin" /> : <CircleCheck className="size-4" />}
+                      Finish Session
+                    </Button>
+                  )}
+                </div>
+                <p className="text-[11px] text-stone-500">
+                  Retakes used: {retakesUsed} / {retakeLimit}
+                </p>
+              </div>
+            )}
+
+            {/* ── Stage 6: FINAL — composite + boomerang + QR + actions ── */}
+            {guidedStage === 'FINAL' && (
+              <div className="flex-1 min-h-0 w-full overflow-y-auto p-4">
+                <div className="max-w-6xl mx-auto flex flex-col gap-4">
+                  <h2 className="text-xl md:text-2xl font-bold text-white text-center flex items-center justify-center gap-2">
+                    <CircleCheck className="size-6 text-emerald-400" />
+                    All done — enjoy your photos!
+                  </h2>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+                    {/* 1. Static composite */}
+                    <div className="rounded-xl border border-white/10 bg-stone-900 p-4 flex flex-col items-center gap-3">
+                      <p className="text-xs font-semibold text-white flex items-center gap-1.5">
+                        <Frame className="size-3.5 text-emerald-400" />
+                        Photo strip
+                      </p>
+                      {compositeImage ? (
+                        <img
+                          src={compositeImage}
+                          alt="Photo strip composite"
+                          className="max-h-[38vh] w-auto h-auto rounded"
+                        />
+                      ) : (
+                        <div className="h-[38vh] flex items-center text-sm text-stone-500">Composite unavailable</div>
+                      )}
+                      <Button
+                        size="sm"
+                        onClick={downloadComposite}
+                        disabled={!compositeImage}
+                        className="gap-1.5 bg-white text-black hover:bg-stone-200"
+                      >
+                        <Download className="size-4" />
+                        Download Photo
+                      </Button>
+                    </div>
+
+                    {/* 2. Boomerang (ping-pong loop) */}
+                    <div className="rounded-xl border border-white/10 bg-stone-900 p-4 flex flex-col items-center gap-3">
+                      <p className="text-xs font-semibold text-white flex items-center gap-1.5">
+                        <Video className="size-3.5 text-purple-400" />
+                        Boomerang
+                      </p>
+                      {boomerangUrl ? (
+                        <div className="relative w-full bg-black rounded-lg overflow-hidden flex items-center justify-center min-h-[160px]">
+                          <video
+                            ref={pingPongVideoARef}
+                            src={boomerangUrl}
+                            autoPlay
+                            loop={!boomerangReversedUrl}
+                            muted
+                            playsInline
+                            className="max-h-[38vh] w-auto"
+                          />
+                          {boomerangReversedUrl && (
+                            <video
+                              ref={pingPongVideoBRef}
+                              src={boomerangReversedUrl}
+                              muted
+                              playsInline
+                              className="absolute inset-0 w-full h-full object-contain"
+                              style={{ display: 'none' }}
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <div className="h-[38vh] w-full flex flex-col items-center justify-center gap-2 text-stone-500">
+                          {recordingBoomerang ? (
+                            <>
+                              <Loader2 className="size-5 animate-spin" />
+                              <span className="text-xs">Finishing boomerang...</span>
+                            </>
+                          ) : (
+                            <span className="text-xs">No boomerang recorded for this session</span>
+                          )}
+                        </div>
+                      )}
+                      <Button
+                        size="sm"
+                        onClick={downloadBoomerang}
+                        disabled={!boomerangBlob}
+                        className="gap-1.5 bg-purple-600 hover:bg-purple-700 text-white"
+                      >
+                        <Download className="size-4" />
+                        Download Boomerang
+                      </Button>
+                      {boomerangUploading && (
+                        <p className="text-[11px] text-stone-400 flex items-center gap-1.5">
+                          <Loader2 className="size-3 animate-spin" />
+                          Preparing boomerang email...
+                        </p>
+                      )}
+                      {!boomerangUploading && boomerangShareUrl && (
+                        <p className="text-[10px] text-stone-500 truncate max-w-full">{boomerangShareUrl}</p>
+                      )}
+                    </div>
+
+                    {/* 3. QR digital copy */}
+                    <div className="rounded-xl border border-white/10 bg-stone-900 p-4 flex flex-col items-center gap-3">
+                      <p className="text-xs font-semibold text-white flex items-center gap-1.5">
+                        <QrCode className="size-3.5 text-teal-400" />
+                        Scan for digital copy
+                      </p>
+                      {shareQrDataUrl ? (
+                        <img
+                          src={shareQrDataUrl}
+                          alt="QR code for digital copy"
+                          className="size-40 rounded-lg bg-white p-2"
+                        />
+                      ) : (
+                        <div className="h-40 flex items-center text-xs text-stone-500 text-center px-4">
+                          {selectedTemplate?.qrCode === false
+                            ? 'QR sharing is disabled for this template'
+                            : 'QR digital copy unavailable'}
+                        </div>
+                      )}
+                      {shareInfo && (
+                        <>
+                          <p className="text-[10px] text-stone-400 break-all text-center">{shareInfo.shareUrl}</p>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={copyShareLink}
+                            className="gap-1 text-[11px] border-white/20 text-white hover:bg-white/10"
+                          >
+                            <Copy className="size-3" />
+                            Copy link
+                          </Button>
+                          {shareInfo.expiresAt && (
+                            <p className="text-[10px] text-stone-500">
+                              Valid until{' '}
+                              {new Date(shareInfo.expiresAt).toLocaleString(undefined, {
+                                dateStyle: 'medium',
+                                timeStyle: 'short',
+                              })}
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Email + print + finish actions */}
+                  <div className="rounded-xl border border-white/10 bg-stone-900 p-4 flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex-1 min-w-[220px] relative">
+                        <Mail className="absolute left-2 top-1/2 -translate-y-1/2 size-3.5 text-white/40" />
+                        <Input
+                          type="email"
+                          placeholder="Guest email (for photo + boomerang)"
+                          value={guestEmail}
+                          onChange={(e) => setGuestEmail(e.target.value)}
+                          className="h-9 text-sm bg-white/10 border-white/20 text-white placeholder:text-white/40 pl-7"
+                        />
+                      </div>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          if (guestEmail.trim() && compositeImage) {
+                            handleEmail(guestEmail.trim(), compositeImage)
+                          } else {
+                            setShowEmailInput(true)
+                          }
+                        }}
+                        disabled={sendingEmail}
+                        className="gap-1.5 bg-stone-700 hover:bg-stone-600 text-white h-9"
+                      >
+                        <Mail className="size-4" />
+                        {sendingEmail ? 'Sending...' : 'Email Photo'}
+                      </Button>
+                      {boomerangBlob && (
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            const e = guestEmail.trim()
+                            if (e) {
+                              emailBoomerangToGuest(e)
+                            } else {
+                              setShowEmailInput(true)
+                            }
+                          }}
+                          disabled={boomerangUploading || sendingEmail}
+                          className="gap-1.5 bg-purple-600 hover:bg-purple-700 text-white h-9"
+                        >
+                          <Video className="size-4" />
+                          {boomerangUploading ? 'Uploading...' : 'Email Boomerang'}
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        onClick={() => setShowPrintOptions((v) => !v)}
+                        disabled={printingPhoto || !compositeImage}
+                        aria-expanded={showPrintOptions}
+                        className="gap-1.5 bg-stone-700 hover:bg-stone-600 text-white h-9"
+                      >
+                        <Printer className="size-4" />
+                        {printingPhoto ? 'Printing...' : 'Print'}
+                      </Button>
+                      {showFinishSession && (
+                        <Button
+                          size="sm"
+                          onClick={() => setShowFinishConfirm(true)}
+                          disabled={finishingSession}
+                          className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white h-9"
+                        >
+                          {finishingSession ? <Loader2 className="size-4 animate-spin" /> : <CircleCheck className="size-4" />}
+                          Finish Session
+                        </Button>
+                      )}
+                    </div>
+
+                    {/* Print options panel — same options as the legacy dialog */}
+                    {showPrintOptions && (
+                      <div className="rounded-lg border border-white/10 bg-stone-950 p-3">
+                        <p className="text-xs font-medium text-white flex items-center gap-1.5 mb-2">
+                          <Printer className="size-3.5 text-emerald-400" />
+                          Print options
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <p className="text-[10px] text-stone-400 mb-1">Media size</p>
+                            <Select
+                              value={printMedia}
+                              onValueChange={(v) => setPrintMedia(v as PrintMediaSize)}
+                            >
+                              <SelectTrigger className="h-8 text-xs bg-white/10 border-white/20 text-white">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent className="bg-stone-900 border-white/10 text-white">
+                                {(Object.keys(PRINT_MEDIA_LABELS) as PrintMediaSize[]).map((size) => (
+                                  <SelectItem key={size} value={size} className="text-xs">
+                                    {PRINT_MEDIA_LABELS[size]}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-stone-400 mb-1">Copies</p>
+                            <Select
+                              value={String(printCopies)}
+                              onValueChange={(v) => setPrintCopies(Math.max(1, Math.min(5, Number(v) || 1)))}
+                            >
+                              <SelectTrigger className="h-8 text-xs bg-white/10 border-white/20 text-white">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent className="bg-stone-900 border-white/10 text-white">
+                                {[1, 2, 3, 4, 5].map((n) => (
+                                  <SelectItem key={n} value={String(n)} className="text-xs">
+                                    {n} {n === 1 ? 'copy' : 'copies'}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          onClick={confirmPrintOptions}
+                          disabled={printingPhoto || !compositeImage}
+                          className="mt-2 w-full gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+                        >
+                          <Printer className="size-4" />
+                          {printingPhoto ? 'Printing...' : 'Print now'}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Camera warming-up overlay for guided stages (after template select) */}
+            {!cameraActive && guidedStage !== null && guidedStage !== 'TEMPLATE_SELECT' && (
+              <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/85">
+                <Loader2 className="size-8 text-emerald-400 animate-spin" />
+                <p className="text-sm text-stone-300">Preparing camera...</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={startCamera}
+                  className="border-white/20 text-white hover:bg-white/10"
+                >
+                  Retry camera
+                </Button>
+              </div>
+            )}
           </div>
         ) : !cameraActive ? (
           /* Camera off — big start button */
@@ -2435,8 +3944,9 @@ export default function LiveDisplay() {
         )}
       </AnimatePresence>
 
-      {/* ── Composite Result Modal ── */}
-      <Dialog open={showComposite} onOpenChange={setShowComposite}>
+      {/* ── Composite Result Modal (legacy free-capture mode only — the guided
+          flow uses its own PREVIEW / FINAL stage screens) ── */}
+      <Dialog open={showComposite && !guidedMode} onOpenChange={setShowComposite}>
         <DialogContent className="bg-stone-950 border-white/10 text-white max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-white">Photo Strip Ready!</DialogTitle>
@@ -2872,6 +4382,109 @@ export default function LiveDisplay() {
               </div>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Guided Retake Choice (Stage 5) — whole session or specific frames ── */}
+      <Dialog
+        open={showRetakeDialog}
+        onOpenChange={(open) => {
+          setShowRetakeDialog(open)
+          if (!open) {
+            setRetakeMode(null)
+            setRetakeSelectedSlots([])
+          }
+        }}
+      >
+        <DialogContent className="bg-stone-950 border-white/10 text-white max-w-md max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="text-white flex items-center gap-2">
+              <RefreshCw className="size-4" />
+              Retake photos
+            </DialogTitle>
+            <DialogDescription className="text-stone-400">
+              Retakes used: {retakesUsed} of {retakeLimit}. Choose what to retake.
+            </DialogDescription>
+          </DialogHeader>
+
+          {retakeMode === null && (
+            <div className="flex flex-col gap-2">
+              <Button
+                onClick={() => beginGuidedRetake('whole', [])}
+                className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
+                <RefreshCw className="size-4" />
+                Retake Whole Session
+              </Button>
+              <Button
+                onClick={() => setRetakeMode('specific')}
+                variant="outline"
+                className="gap-2 border-white/20 text-white hover:bg-white/10"
+              >
+                <Frame className="size-4" />
+                Retake Specific Frames
+              </Button>
+              <Button
+                onClick={() => setShowRetakeDialog(false)}
+                variant="ghost"
+                className="text-stone-400 hover:text-white"
+              >
+                Cancel
+              </Button>
+            </div>
+          )}
+
+          {retakeMode === 'specific' && (
+            <div className="flex flex-col gap-3">
+              <p className="text-xs text-stone-400">
+                Select the frames to capture again — all other frames are kept.
+              </p>
+              <div className="grid grid-cols-3 gap-2 max-h-64 overflow-y-auto">
+                {guidedPhotos.map((photo, i) =>
+                  photo ? (
+                    <button
+                      key={i}
+                      onClick={() =>
+                        setRetakeSelectedSlots((prev) =>
+                          prev.includes(i) ? prev.filter((x) => x !== i) : [...prev, i]
+                        )
+                      }
+                      className={`relative rounded-lg overflow-hidden border-2 cursor-pointer ${
+                        retakeSelectedSlots.includes(i)
+                          ? 'border-amber-400 ring-2 ring-amber-400/40'
+                          : 'border-white/15 hover:border-white/40'
+                      }`}
+                      aria-pressed={retakeSelectedSlots.includes(i)}
+                      aria-label={`Select frame ${i + 1} for retake`}
+                    >
+                      <img src={photo} alt={`Frame ${i + 1}`} className="w-full h-auto object-cover" />
+                      <span
+                        className={`absolute top-1 right-1 size-5 rounded-full flex items-center justify-center ${
+                          retakeSelectedSlots.includes(i)
+                            ? 'bg-amber-400 text-black'
+                            : 'bg-black/60 text-white'
+                        }`}
+                      >
+                        {retakeSelectedSlots.includes(i) ? (
+                          <Check className="size-3" />
+                        ) : (
+                          <span className="text-[10px] font-bold">{i + 1}</span>
+                        )}
+                      </span>
+                    </button>
+                  ) : null
+                )}
+              </div>
+              <Button
+                onClick={() => beginGuidedRetake('specific', retakeSelectedSlots)}
+                disabled={retakeSelectedSlots.length === 0}
+                className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
+                <Clapperboard className="size-4" />
+                Retake {retakeSelectedSlots.length} frame{retakeSelectedSlots.length === 1 ? '' : 's'}
+              </Button>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 

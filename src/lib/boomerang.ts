@@ -343,6 +343,19 @@ export function downloadBlob(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 5000)
 }
 
+/**
+ * Convert a Blob (e.g. the recorded boomerang WebM) into a base64 data URL —
+ * used when uploading the boomerang to /api/photo-shares as a videoDataUrl.
+ */
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result as string)
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'))
+    reader.readAsDataURL(blob)
+  })
+}
+
 /* ------------------------------------------------------------------ */
 /*  Print helpers                                                      */
 /* ------------------------------------------------------------------ */

@@ -9,6 +9,7 @@ import { Download, QrCode, Clock, AlertCircle, Loader2 } from 'lucide-react'
 interface ShareData {
   token: string
   photoUrl: string | null
+  mediaType?: string | null // "photo" | "video" (boomerang webm)
   expired: boolean
   expiresAt: string | null
   createdAt: string
@@ -112,7 +113,51 @@ export default function PhotoShareView({ token }: { token: string }) {
           </Card>
         )}
 
-        {status === 'ok' && !expired && share?.photoUrl && (
+        {status === 'ok' && !expired && share?.photoUrl && share?.mediaType === 'video' && (
+          <div className="w-full max-w-sm flex flex-col gap-4">
+            <Card className="bg-white border-0 shadow-2xl">
+              <CardContent className="p-4">
+                {/* Boomerang video — looping, muted, autoplay */}
+                <video
+                  src={share.photoUrl}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  className="w-full h-auto rounded-md bg-black"
+                  aria-label={`Boomerang video${share.guestName ? ` of ${share.guestName}` : ''}`}
+                />
+              </CardContent>
+            </Card>
+
+            <div className="flex flex-col gap-2">
+              <Button
+                asChild
+                size="lg"
+                className="bg-emerald-500 hover:bg-emerald-400 text-white font-semibold gap-2"
+              >
+                <a href={share.photoUrl} download={`boomerang-${share.token}.webm`} target="_blank" rel="noopener noreferrer">
+                  <Download className="size-5" />
+                  Save my boomerang video
+                </a>
+              </Button>
+              <p className="text-[11px] text-emerald-200/70 text-center">
+                <QrCode className="inline size-3 -mt-0.5 mr-1" />
+                {share.expiresAt
+                  ? `Available until ${new Date(share.expiresAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`
+                  : 'Keep this link safe — you can come back anytime'}
+              </p>
+            </div>
+
+            {(share.guestName || share.eventName) && (
+              <p className="text-xs text-white/50 text-center">
+                {[share.guestName, share.eventName].filter(Boolean).join(' • ')}
+              </p>
+            )}
+          </div>
+        )}
+
+        {status === 'ok' && !expired && share?.photoUrl && share?.mediaType !== 'video' && (
           <div className="w-full max-w-sm flex flex-col gap-4">
             <Card className="bg-white border-0 shadow-2xl">
               <CardContent className="p-4">
