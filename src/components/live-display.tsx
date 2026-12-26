@@ -40,16 +40,28 @@ import {
   QrCode,
   Copy,
   Loader2,
+  CircleCheck,
 } from 'lucide-react'
 import QRCodeLib from 'qrcode'
 import { toast } from 'sonner'
 import { useQuery } from '@tanstack/react-query'
 import { useAppStore } from '@/lib/store'
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import {
   parsePlaceholders,
   buildComposite,
   toJpegDataUrl,
   appendQrFooter,
+  getQrPlaceholder,
   type PlaceholderDef,
 } from '@/lib/composite'
 
@@ -125,7 +137,7 @@ const DEFAULT_VIDEO_HEIGHT = 720
 /* ------------------------------------------------------------------ */
 
 export default function LiveDisplay() {
-  const { setCurrentPage, activeSession } = useAppStore()
+  const { setCurrentPage, activeSession, setActiveSession, selectedEventId } = useAppStore()
 
   // ── Camera state ──
   const [cameraActive, setCameraActive] = useState(false)
@@ -172,6 +184,10 @@ export default function LiveDisplay() {
   const [shareQrDataUrl, setShareQrDataUrl] = useState<string | null>(null)
   const [creatingShare, setCreatingShare] = useState(false)
 
+  // ── Finish Session state ──
+  const [finishingSession, setFinishingSession] = useState(false)
+  const [showFinishConfirm, setShowFinishConfirm] = useState(false)
+
   const allBackgrounds = useMemo(
     () => [...BUILT_IN_BACKGROUNDS, ...customBackgrounds],
     [customBackgrounds]
@@ -186,10 +202,19 @@ export default function LiveDisplay() {
     () => parsePlaceholders(selectedTemplate?.placeholders ?? null),
     [selectedTemplate?.placeholders]
   )
+  // QR-type placeholders do NOT consume captured photos — only photo-type slots do.
+  const photoPlaceholders = useMemo(
+    () => templatePlaceholders.filter((p) => p.type !== 'qr'),
+    [templatePlaceholders]
+  )
+  const hasQrPlaceholder = useMemo(
+    () => getQrPlaceholder(templatePlaceholders) !== null,
+    [templatePlaceholders]
+  )
   const isAutoCapture = selectedTemplate?.captureMode === 'auto'
   const captureDelay = selectedTemplate?.captureDelay ?? 3
   const allSlotsFilled = selectedTemplate
-    ? templatePlaceholders.length > 0 && templatePhotos.length >= templatePlaceholders.length
+    ? photoPlaceholders.length > 0 && templatePhotos.length >= photoPlaceholders.length
     : false
 
   // ── Fetch templates ──
@@ -882,7 +907,8 @@ export default function LiveDisplay() {
     segmentationMaskFailedRef.current = false
     setSegmentationMaskFailed(false)
     setCameraActive(false)
-    setSelectedBg('none')
+    // NOTE: intentionally do NOT reset selectedBg here — preserve the user's
+    // background choice across camera restarts.
   }, [])
 
   // ── Cleanup on unmount ──
@@ -952,10 +978,10 @@ export default function LiveDisplay() {
 
     setCapturing(true)
     setTemplatePhotos((prev) => [...prev, dataUrl])
-    toast.success(`Photo ${templatePhotos.length + 1}/${templatePlaceholders.length} captured!`, { duration: 1500 })
+    toast.success(`Photo ${templatePhotos.length + 1}/${photoPlaceholders.length} captured!`, { duration: 1500 })
     setTimeout(() => setCapturing(false), 400)
     return dataUrl
-  }, [captureSinglePhoto, templatePhotos.length, templatePlaceholders.length])
+  }, [captureSinglePhoto, templatePhotos.length, photoPlaceholders.length])
 
   // ── Countdown + capture (manual mode) ──
   const startCapture = useCallback(() => {
@@ -1013,7 +1039,8 @@ export default function LiveDisplay() {
   // ── Auto-capture mode ──
   const startAutoCapture = useCallback(() => {
     if (!selectedTemplate || !isAutoCapture) return
-    const placeholders = parsePlaceholders(selectedTemplate.placeholders)
+    // Only photo-type slots are captured (qr placeholders are filled at composite time)
+    const placeholders = parsePlaceholders(selectedTemplate.placeholders).filter((p) => p.type !== 'qr')
     if (placeholders.length === 0) return
 
     // Reset template photos for fresh auto capture
@@ -1073,9 +1100,11 @@ export default function LiveDisplay() {
     toast.info('Auto-capture cancelled')
   }, [])
 
-  // ── Create digital-copy share + append QR footer to the strip ──
-  // Returns the final image (with QR) — or the clean image if sharing fails,
-  // so the normal print/email/download flow is never blocked.
+  // ── Create digital-copy share + embed QR on the strip ──
+  // If the template defines a qr-type placeholder, the QR is drawn INSIDE that
+  // placeholder (via buildComposite's qrDataUrl option); otherwise a QR footer
+  // band is appended below the strip. Returns the final image (with QR) — or
+  // the clean image if sharing fails, so print/email/download is never blocked.
   const createShareWithQr = useCallback(
     async (cleanDataUrl: string): Promise<string> => {
       if (!selectedTemplate) return cleanDataUrl
@@ -1105,11 +1134,24 @@ export default function LiveDisplay() {
           color: { dark: '#000000', light: '#ffffff' },
         })
 
-        // 4. Append the QR footer to the printed strip
-        const finalImage = await appendQrFooter({ photoDataUrl: cleanDataUrl, qrDataUrl })
-
         setShareInfo({ token: payload.token, shareUrl, expiresAt: payload.expiresAt ?? null })
         setShareQrDataUrl(qrDataUrl)
+
+        // 4. Final image: QR inside the template's qr placeholder when one
+        //    exists, else the legacy footer band below the strip.
+        let finalImage: string
+        if (hasQrPlaceholder) {
+          finalImage = await buildComposite({
+            stripUrl: selectedTemplate.stripImageUrl || selectedTemplate.frameUrl || null,
+            overlayUrl: selectedTemplate.overlayUrl || null,
+            placeholdersRaw: selectedTemplate.placeholders,
+            photos: templatePhotos,
+            qrDataUrl,
+          })
+        } else {
+          finalImage = await appendQrFooter({ photoDataUrl: cleanDataUrl, qrDataUrl })
+        }
+
         setCompositeImage(finalImage)
         toast.success('QR code added — guests can scan to save their digital copy', { duration: 4000 })
         return finalImage
@@ -1121,14 +1163,17 @@ export default function LiveDisplay() {
         setCreatingShare(false)
       }
     },
-    [selectedTemplate, activeSession?.id]
+    [selectedTemplate, activeSession?.id, hasQrPlaceholder, templatePhotos]
   )
 
   // ── Generate composite image ──
   const generateComposite = useCallback(() => {
     if (!selectedTemplate) return
     const placeholders = parsePlaceholders(selectedTemplate.placeholders)
-    if (placeholders.length === 0 || templatePhotos.length < placeholders.length) {
+    // Only photo-type placeholders consume captures — qr placeholders are
+    // filled at composite time with the QR code, not with a photo.
+    const photoSlots = placeholders.filter((p) => p.type !== 'qr')
+    if (photoSlots.length === 0 || templatePhotos.length < photoSlots.length) {
       toast.error('Not all photo slots are filled yet')
       return
     }
@@ -1357,6 +1402,92 @@ export default function LiveDisplay() {
       toast.error('Could not copy the link')
     }
   }, [shareInfo])
+
+  // ── Finish Session: archive composite to gallery + mark session COMPLETED ──
+  const finishSession = useCallback(async () => {
+    setShowFinishConfirm(false)
+    setFinishingSession(true)
+    try {
+      const eventId = activeSession?.eventId ?? selectedEventId
+      const caption = `${activeSession?.guestName || 'Guest'} — ${selectedTemplate?.name || 'Photostrip'}`
+
+      // 1. Archive the final composite to the event gallery (if one exists)
+      if (compositeImage) {
+        if (!eventId) {
+          toast.error(
+            'No event is linked to this session — the photo cannot be archived. Select an event or finish the session from the Sessions page.',
+            { duration: 6000 }
+          )
+          setFinishingSession(false)
+          return
+        }
+        // Compact JPEG keeps the upload payload small
+        const jpeg = await toJpegDataUrl(compositeImage, 0.92)
+        const res = await fetch('/api/gallery', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            photoDataUrl: jpeg,
+            eventId,
+            sessionId: activeSession?.id,
+            caption,
+          }),
+        })
+        const json = await res.json()
+        const payload = json?.data ?? json
+        if (!res.ok) {
+          throw new Error(payload?.error || 'Failed to save photo to gallery')
+        }
+      }
+
+      // 2. Mark the session COMPLETED (IN_PROGRESS -> COMPLETED is allowed)
+      if (activeSession) {
+        const res = await fetch(`/api/sessions/${activeSession.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'COMPLETED' }),
+        })
+        const json = await res.json()
+        if (!res.ok) {
+          throw new Error(json?.error || 'Failed to complete session')
+        }
+      }
+
+      // 3. Success feedback
+      toast.success(
+        compositeImage ? 'Session completed — photo saved to gallery' : 'Session completed',
+        { duration: 4000 }
+      )
+
+      // 4. Clear session/template from the store and return to the queue
+      setActiveSession(null)
+      setSelectedTemplateIdInStore(null)
+      setSelectedTemplate(null)
+      setTemplatePhotos([])
+      setCompositeImage(null)
+      setShowComposite(false)
+      setShareInfo(null)
+      setShareQrDataUrl(null)
+      setCurrentPage('queue')
+    } catch (err: any) {
+      console.error('[finishSession] Error:', err)
+      toast.error(`Failed to finish session: ${err?.message || 'unknown error'}`, { duration: 6000 })
+    } finally {
+      setFinishingSession(false)
+    }
+  }, [
+    compositeImage,
+    activeSession,
+    selectedEventId,
+    selectedTemplate?.name,
+    setActiveSession,
+    setSelectedTemplateIdInStore,
+    setCurrentPage,
+  ])
+
+  // Show Finish Session when a session is active; in free mode only when a
+  // composite exists AND an event is selected (otherwise archiving is impossible).
+  const showFinishSession = !!activeSession || (!!compositeImage && !!selectedEventId)
 
   // ── Retake ──
   const retakePhotos = useCallback(() => {
@@ -1587,7 +1718,12 @@ export default function LiveDisplay() {
             {selectedTemplate && templatePlaceholders.length > 0 && !showComposite && (
               <div className="absolute inset-0 z-[3] pointer-events-none">
                 {templatePlaceholders.map((ph: PlaceholderDef, i: number) => {
-                  const filled = i < templatePhotos.length
+                  const isQrSlot = ph.type === 'qr'
+                  // Photos fill photo-type slots sequentially (qr slots are skipped)
+                  const photoIdx = templatePlaceholders
+                    .slice(0, i)
+                    .filter((p) => p.type !== 'qr').length
+                  const filled = !isQrSlot && photoIdx < templatePhotos.length
                   return (
                     <div
                       key={i}
@@ -1597,17 +1733,26 @@ export default function LiveDisplay() {
                         top: `${ph.y}%`,
                         width: `${ph.width}%`,
                         height: `${ph.height}%`,
-                        borderColor: filled ? 'rgba(52, 211, 153, 0.9)' : 'rgba(255, 255, 255, 0.5)',
+                        borderColor: isQrSlot
+                          ? 'rgba(45, 212, 191, 0.8)'
+                          : filled
+                            ? 'rgba(52, 211, 153, 0.9)'
+                            : 'rgba(255, 255, 255, 0.5)',
                         borderRadius: `${ph.borderRadius ?? 0}px`,
                         backgroundColor: filled ? 'transparent' : 'rgba(0, 0, 0, 0.25)',
                       }}
                     >
-                      {filled ? (
+                      {isQrSlot ? (
+                        <span className="w-full h-full flex flex-col items-center justify-center text-white/70 gap-0.5">
+                          <QrCode className="size-5" />
+                          <span className="text-[10px] font-bold tracking-wide">QR</span>
+                        </span>
+                      ) : filled ? (
                         <>
                           {/* Show the actual captured photo in the slot */}
                           <img
-                            src={templatePhotos[i]}
-                            alt={`Captured photo ${i + 1}`}
+                            src={templatePhotos[photoIdx]}
+                            alt={`Captured photo ${photoIdx + 1}`}
                             className="absolute inset-0 w-full h-full object-cover"
                             draggable={false}
                           />
@@ -1618,7 +1763,7 @@ export default function LiveDisplay() {
                         </>
                       ) : (
                         <span className="w-full h-full flex items-center justify-center text-white/70 text-lg font-bold">
-                          {i + 1}
+                          {photoIdx + 1}
                         </span>
                       )}
                     </div>
@@ -1699,7 +1844,7 @@ export default function LiveDisplay() {
                       {selectedTemplate.captureMode === 'auto' ? 'Auto' : 'Manual'}
                     </span>
                     <span className="text-xs text-emerald-200">
-                      {templatePhotos.length}/{templatePlaceholders.length}
+                      {templatePhotos.length}/{photoPlaceholders.length}
                     </span>
                   </div>
                 )}
@@ -1825,22 +1970,39 @@ export default function LiveDisplay() {
                     </span>
                   )}
                 </Button>
+
+                {/* Finish Session button — archives composite + completes session */}
+                {showFinishSession && (
+                  <Button
+                    size="sm"
+                    onClick={() => setShowFinishConfirm(true)}
+                    disabled={finishingSession}
+                    className="h-10 gap-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white px-4 shadow-lg shadow-emerald-900/40"
+                    title="Save photo to gallery and complete the session"
+                  >
+                    {finishingSession ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <CircleCheck className="size-4" />
+                    )}
+                    <span className="text-sm font-semibold">Finish Session</span>
+                  </Button>
+                )}
               </div>
 
-              {/* Guest email input + boomerang button (when template selected) */}
-              {selectedTemplate && (
-                <div className="flex items-center gap-2 mb-2 px-1">
-                  <div className="flex-1 relative">
-                    <Mail className="absolute left-2 top-1/2 -translate-y-1/2 size-3.5 text-white/40" />
-                    <Input
-                      type="email"
-                      placeholder={activeSession?.guestEmail || "Guest email (optional)"}
-                      value={guestEmail}
-                      onChange={(e) => setGuestEmail(e.target.value)}
-                      className="h-8 text-xs bg-white/10 border-white/20 text-white placeholder:text-white/40 pl-7 pr-2 rounded-lg"
-                    />
-                  </div>
-                  {selectedTemplate.includeGif && allSlotsFilled && !boomerangBlob && (
+              {/* Guest email input + boomerang button (free mode + template mode) */}
+              <div className="flex items-center gap-2 mb-2 px-1">
+                <div className="flex-1 relative">
+                  <Mail className="absolute left-2 top-1/2 -translate-y-1/2 size-3.5 text-white/40" />
+                  <Input
+                    type="email"
+                    placeholder={activeSession?.guestEmail || "Guest email (optional)"}
+                    value={guestEmail}
+                    onChange={(e) => setGuestEmail(e.target.value)}
+                    className="h-8 text-xs bg-white/10 border-white/20 text-white placeholder:text-white/40 pl-7 pr-2 rounded-lg"
+                  />
+                </div>
+                {selectedTemplate?.includeGif && allSlotsFilled && !boomerangBlob && (
                     <Button
                       size="sm"
                       onClick={startBoomerangRecording}
@@ -1859,9 +2021,8 @@ export default function LiveDisplay() {
                         </>
                       )}
                     </Button>
-                  )}
-                </div>
-              )}
+                )}
+              </div>
 
               {/* Template selector strip */}
               <div className="flex items-center gap-2 overflow-x-auto pb-1 mb-2 scrollbar-thin">
@@ -2273,6 +2434,22 @@ export default function LiveDisplay() {
               <RefreshCw className="size-4" />
               Retake
             </Button>
+            {showFinishSession && (
+              <Button
+                size="sm"
+                onClick={() => setShowFinishConfirm(true)}
+                disabled={finishingSession}
+                className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+                title="Save photo to gallery and complete the session"
+              >
+                {finishingSession ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <CircleCheck className="size-4" />
+                )}
+                Finish Session
+              </Button>
+            )}
           </div>
 
           {/* Template info badges */}
@@ -2352,7 +2529,8 @@ export default function LiveDisplay() {
               {/* Template cards */}
               {templates.map((tpl) => {
                 const isActive = selectedTemplate?.id === tpl.id
-                const phCount = parsePlaceholders(tpl.placeholders).length
+                // "N photos" label counts only photo-type slots (qr slots excluded)
+                const phCount = parsePlaceholders(tpl.placeholders).filter((p) => p.type !== 'qr').length
                 return (
                   <button
                     key={tpl.id}
@@ -2442,6 +2620,39 @@ export default function LiveDisplay() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* ── Finish Session Confirmation ── */}
+      <AlertDialog open={showFinishConfirm} onOpenChange={setShowFinishConfirm}>
+        <AlertDialogContent className="bg-stone-950 border-white/10 text-white">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-white">Finish Session?</AlertDialogTitle>
+            <AlertDialogDescription className="text-stone-400">
+              {compositeImage
+                ? 'The photo strip will be saved to the event gallery and the session will be marked COMPLETED. This cannot be undone.'
+                : 'The session will be marked COMPLETED with no photo archived. This cannot be undone.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="border-white/20 text-white hover:bg-white/10">
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={finishSession}
+              disabled={finishingSession}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+            >
+              {finishingSession ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  Finishing...
+                </>
+              ) : (
+                'Finish Session'
+              )}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

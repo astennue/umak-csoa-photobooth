@@ -9,6 +9,8 @@ export interface PlaceholderDef {
   width: number
   height: number
   borderRadius?: number
+  /** Optional slot kind. Absent/anything else means 'photo' (legacy templates keep working). */
+  type?: 'photo' | 'qr'
 }
 
 /* ------------------------------------------------------------------ */
@@ -27,11 +29,27 @@ export function parsePlaceholders(raw: string | null | undefined): PlaceholderDe
   if (!raw) return []
   try {
     const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed)) return parsed
+    if (Array.isArray(parsed)) {
+      return parsed
+        .filter((p): p is PlaceholderDef => !!p && typeof p === 'object')
+        .map((p) => ({
+          ...p,
+          // Preserve the `type` field (contract: absent => 'photo')
+          type: p.type === 'qr' ? 'qr' : 'photo',
+        }))
+    }
     return []
   } catch {
     return []
   }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Find the first QR-type placeholder (or null)                       */
+/* ------------------------------------------------------------------ */
+
+export function getQrPlaceholder(placeholders: PlaceholderDef[]): PlaceholderDef | null {
+  return placeholders.find((p) => p.type === 'qr') ?? null
 }
 
 /* ------------------------------------------------------------------ */
@@ -44,6 +62,7 @@ export function normalizePlaceholders(list: PlaceholderDef[]): PlaceholderDef[] 
     (p) => p.x > 100 || p.y > 100 || p.width > 100 || p.height > 100
   )
   if (!looksPixelBased) return list
+  // Spread (`...p`) preserves the optional `type` field untouched.
   return list.map((p) => ({
     ...p,
     x: Math.min(100, (p.x / DEFAULT_STRIP_WIDTH) * 100),
@@ -122,8 +141,107 @@ export function drawPhotoIntoPlaceholder(
 }
 
 /* ------------------------------------------------------------------ */
+/*  Draw a QR code into a qr-type placeholder: contain-fit with ~4%   */
+/*  inner padding on white (QRs must never be cropped or darkened).    */
+/* ------------------------------------------------------------------ */
+
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  ctx.beginPath()
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, r)
+  } else {
+    ctx.rect(x, y, w, h)
+  }
+}
+
+export function drawQrIntoPlaceholder(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  ph: PlaceholderDef,
+  stripW: number,
+  stripH: number
+) {
+  const px = (ph.x / 100) * stripW
+  const py = (ph.y / 100) * stripH
+  const pw = (ph.width / 100) * stripW
+  const phh = (ph.height / 100) * stripH
+  const br = Math.min(ph.borderRadius ?? 0, pw / 2, phh / 2)
+
+  ctx.save()
+  // White background first — QRs need white padding to stay scannable
+  ctx.fillStyle = '#ffffff'
+  traceRoundedRect(ctx, px, py, pw, phh, br)
+  ctx.fill()
+  if (br > 0) {
+    traceRoundedRect(ctx, px, py, pw, phh, br)
+    ctx.clip()
+  }
+
+  // Contain-fit (never crop the QR) with ~4% inner padding
+  const padX = pw * 0.04
+  const padY = phh * 0.04
+  const innerW = Math.max(1, pw - padX * 2)
+  const innerH = Math.max(1, phh - padY * 2)
+  const imgW = img.naturalWidth || img.width
+  const imgH = img.naturalHeight || img.height
+  const scale = Math.min(innerW / imgW, innerH / imgH)
+  const dw = imgW * scale
+  const dh = imgH * scale
+
+  ctx.drawImage(img, px + (pw - dw) / 2, py + (phh - dh) / 2, dw, dh)
+  ctx.restore()
+}
+
+/* ------------------------------------------------------------------ */
+/*  Draw an empty QR placeholder box (dashed border + 'QR' text) so    */
+/*  designers still see the slot in previews when no QR is provided.   */
+/* ------------------------------------------------------------------ */
+
+export function drawQrPlaceholderBox(
+  ctx: CanvasRenderingContext2D,
+  ph: PlaceholderDef,
+  stripW: number,
+  stripH: number
+) {
+  const px = (ph.x / 100) * stripW
+  const py = (ph.y / 100) * stripH
+  const pw = (ph.width / 100) * stripW
+  const phh = (ph.height / 100) * stripH
+  const br = Math.min(ph.borderRadius ?? 0, pw / 2, phh / 2)
+
+  ctx.save()
+  // Light background
+  ctx.fillStyle = '#fafaf9' // stone-50
+  traceRoundedRect(ctx, px, py, pw, phh, br)
+  ctx.fill()
+  // Dashed border
+  ctx.strokeStyle = 'rgba(28, 25, 23, 0.3)' // stone-900 @ 30%
+  ctx.lineWidth = Math.max(1.5, Math.round(stripW * 0.004))
+  ctx.setLineDash([Math.max(6, stripW * 0.014), Math.max(4, stripW * 0.01)])
+  traceRoundedRect(ctx, px, py, pw, phh, br)
+  ctx.stroke()
+  ctx.setLineDash([])
+  // 'QR' label centered
+  ctx.fillStyle = 'rgba(28, 25, 23, 0.4)'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const fontSize = Math.round(Math.min(phh * 0.22, pw * 0.28, stripW * 0.05))
+  ctx.font = `700 ${Math.max(10, fontSize)}px system-ui, -apple-system, sans-serif`
+  ctx.fillText('QR', px + pw / 2, py + phh / 2)
+  ctx.restore()
+}
+
+/* ------------------------------------------------------------------ */
 /*  Build the composite strip: draw strip background, photos into     */
-/*  placeholders, then optional overlay. Returns a PNG dataUrl.        */
+/*  photo placeholders, QR into qr placeholders (when provided), then  */
+/*  optional overlay. Returns a PNG dataUrl.                           */
 /* ------------------------------------------------------------------ */
 
 export async function buildComposite(opts: {
@@ -131,13 +249,20 @@ export async function buildComposite(opts: {
   overlayUrl?: string | null
   placeholdersRaw: string | null | undefined
   photos: string[]
+  /** Optional QR image (dataUrl) drawn into the template's qr-type placeholder. */
+  qrDataUrl?: string | null
 }): Promise<string> {
-  const { stripUrl, overlayUrl, placeholdersRaw, photos } = opts
+  const { stripUrl, overlayUrl, placeholdersRaw, photos, qrDataUrl } = opts
   const placeholders = normalizePlaceholders(parsePlaceholders(placeholdersRaw))
   if (placeholders.length === 0) {
     throw new Error('Template has no placeholders')
   }
-  if (photos.length < placeholders.length) {
+  // Only photo-type slots consume captured photos (qr slots do not)
+  const photoPlaceholders = placeholders.filter((p) => p.type !== 'qr')
+  if (photoPlaceholders.length === 0) {
+    throw new Error('Template has no photo placeholders')
+  }
+  if (photos.length < photoPlaceholders.length) {
     throw new Error('Not all photo slots are filled yet')
   }
 
@@ -185,7 +310,7 @@ export async function buildComposite(opts: {
 
   // Load ALL captured photos first, then draw them
   const photoResults: (HTMLImageElement | null)[] = []
-  for (let i = 0; i < placeholders.length; i++) {
+  for (let i = 0; i < photoPlaceholders.length; i++) {
     const photoSrc = photos[i]
     if (!photoSrc) {
       photoResults.push(null)
@@ -198,11 +323,29 @@ export async function buildComposite(opts: {
     }
   }
 
-  // Draw each photo into its placeholder
+  // Draw each photo into its (photo-type) placeholder
   for (let i = 0; i < photoResults.length; i++) {
     const img = photoResults[i]
     if (!img) continue
-    drawPhotoIntoPlaceholder(ctx, img, placeholders[i], stripW, stripH)
+    drawPhotoIntoPlaceholder(ctx, img, photoPlaceholders[i], stripW, stripH)
+  }
+
+  // Draw the QR into a qr-type placeholder (or a designer-facing empty box)
+  const qrPh = getQrPlaceholder(placeholders)
+  if (qrPh) {
+    let qrDrawn = false
+    if (qrDataUrl) {
+      try {
+        const qrImg = await loadImage(qrDataUrl)
+        drawQrIntoPlaceholder(ctx, qrImg, qrPh, stripW, stripH)
+        qrDrawn = true
+      } catch {
+        // fall through to the empty placeholder box
+      }
+    }
+    if (!qrDrawn) {
+      drawQrPlaceholderBox(ctx, qrPh, stripW, stripH)
+    }
   }
 
   // Draw overlay if exists
