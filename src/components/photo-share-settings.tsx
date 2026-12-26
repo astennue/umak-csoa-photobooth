@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -29,11 +30,14 @@ const EXPIRATION_OPTIONS: { value: string; label: string }[] = [
 ]
 
 /**
- * QR Photo Sharing settings — how long guest digital-copy links stay valid.
+ * QR Photo Sharing / Digital Copy settings — how long guest digital-copy links stay valid.
+ * Bound to AppSetting key `photo_share_expiration_hours` via /api/settings/app.
  */
 export default function PhotoShareSettings() {
   const queryClient = useQueryClient()
   const [edited, setEdited] = useState<string | null>(null)
+  // Tracks whether the pending edit came from the numeric input (stricter 1–8760 validation)
+  const [editedViaInput, setEditedViaInput] = useState(false)
 
   const { data, isLoading } = useQuery({
     queryKey: ['app-settings'],
@@ -75,6 +79,29 @@ export default function PhotoShareSettings() {
 
   const dirty = edited !== null && edited !== saved
 
+  function handleSave() {
+    const parsed = parseInt(selected, 10)
+    if (Number.isNaN(parsed)) {
+      toast.error('Invalid value', {
+        description: 'Enter a whole number of hours (1–8760), or pick "Never expires" from the dropdown.',
+      })
+      return
+    }
+    if (editedViaInput && (parsed < 1 || parsed > 8760)) {
+      toast.error('Invalid value', {
+        description: 'Hours must be between 1 and 8760 (1 hour to 1 year). Use "Never expires" in the dropdown for no expiration.',
+      })
+      return
+    }
+    if (!editedViaInput && (parsed < 0 || parsed > 87600)) {
+      toast.error('Invalid value', {
+        description: 'Hours must be between 0 and 87600 (0 = never expires).',
+      })
+      return
+    }
+    saveMutation.mutate(String(parsed))
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -91,7 +118,11 @@ export default function PhotoShareSettings() {
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-2 min-w-56">
             <Label htmlFor="qr-expiration">Digital copy link expires after</Label>
-            <Select value={selected} onValueChange={setEdited} disabled={isLoading}>
+            <Select
+              value={selected}
+              onValueChange={(val) => { setEdited(val); setEditedViaInput(false) }}
+              disabled={isLoading}
+            >
               <SelectTrigger id="qr-expiration" className="w-full">
                 <SelectValue placeholder="Select duration" />
               </SelectTrigger>
@@ -104,8 +135,23 @@ export default function PhotoShareSettings() {
               </SelectContent>
             </Select>
           </div>
+          <div className="space-y-2 w-44">
+            <Label htmlFor="qr-expiration-hours">Digital copy expiration (hours)</Label>
+            <Input
+              id="qr-expiration-hours"
+              type="number"
+              min={1}
+              max={8760}
+              step={1}
+              placeholder="168"
+              value={selected}
+              disabled={isLoading}
+              onChange={(e) => { setEdited(e.target.value); setEditedViaInput(true) }}
+            />
+            <p className="text-xs text-muted-foreground">1–8760 (1 hour to 1 year)</p>
+          </div>
           <Button
-            onClick={() => saveMutation.mutate(selected)}
+            onClick={handleSave}
             disabled={isLoading || !dirty || saveMutation.isPending}
             className="gap-2"
           >
@@ -113,6 +159,10 @@ export default function PhotoShareSettings() {
             {saveMutation.isPending ? 'Saving...' : 'Save'}
           </Button>
         </div>
+        <p className="text-xs text-muted-foreground">
+          How long the QR digital copy link stays valid. Default: 168 hours (7 days). Applies to
+          new shares only.
+        </p>
         <p className="text-xs text-muted-foreground">
           QR can be turned on/off per template in the Templates editor (&quot;QR Code on
           Strip&quot;). Links created before a change keep their original expiry; only new strips

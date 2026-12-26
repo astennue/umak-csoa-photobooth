@@ -71,12 +71,39 @@ import {
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
+type PlaceholderType = 'photo' | 'qr'
+
 interface Placeholder {
   x: number       // percentage 0-100
   y: number       // percentage 0-100
   width: number   // percentage 0-100
   height: number  // percentage 0-100
   borderRadius: number // px
+  type?: PlaceholderType // 'qr' = digital-copy QR slot; absent = 'photo' (legacy templates)
+}
+
+// Default size for a QR placeholder: ~15% of strip width, centered near the bottom.
+const QR_PLACEHOLDER_SIZE = 15
+
+/**
+ * Normalize a raw (JSON-parsed) placeholder into a type-safe Placeholder.
+ * Legacy templates have no `type` field — they are treated as 'photo'.
+ */
+function normalizePlaceholder(raw: unknown): Placeholder {
+  const p = (raw ?? {}) as Partial<Placeholder>
+  return {
+    x: typeof p.x === 'number' && !Number.isNaN(p.x) ? p.x : 10,
+    y: typeof p.y === 'number' && !Number.isNaN(p.y) ? p.y : 10,
+    width: typeof p.width === 'number' && !Number.isNaN(p.width) ? p.width : 35,
+    height: typeof p.height === 'number' && !Number.isNaN(p.height) ? p.height : 25,
+    borderRadius: typeof p.borderRadius === 'number' && !Number.isNaN(p.borderRadius) ? p.borderRadius : 4,
+    type: p.type === 'qr' ? 'qr' : 'photo',
+  }
+}
+
+function normalizePlaceholders(list: unknown): Placeholder[] {
+  if (!Array.isArray(list)) return []
+  return list.map(normalizePlaceholder)
 }
 
 interface TemplateItem {
@@ -451,64 +478,80 @@ function PlaceholderCanvas({
         )}
 
       {/* Placeholders */}
-      {placeholders.map((p, i) => (
-        <div
-          key={i}
-          className={`absolute group ${
-            selectedPlaceholder === i
-              ? 'ring-2 ring-emerald-500 ring-offset-1 ring-offset-transparent'
-              : 'hover:ring-2 hover:ring-emerald-500/50'
-          }`}
-          style={{
-            left: `${p.x}%`,
-            top: `${p.y}%`,
-            width: `${p.width}%`,
-            height: `${p.height}%`,
-          }}
-          onMouseDown={(e) => handleMouseDown(e, i, 'move')}
-          onTouchStart={(e) => handleTouchStart(e, i, 'move')}
-        >
-          {/* Placeholder body */}
+      {placeholders.map((p, i) => {
+        const isQr = p.type === 'qr'
+        return (
           <div
-            className="w-full h-full border-2 border-dashed border-emerald-500/70 bg-emerald-500/10 rounded-md flex items-center justify-center cursor-move select-none"
-            style={{ borderRadius: `${p.borderRadius}px` }}
+            key={i}
+            className={`absolute group ${
+              selectedPlaceholder === i
+                ? `ring-2 ${isQr ? 'ring-amber-500' : 'ring-emerald-500'} ring-offset-1 ring-offset-transparent`
+                : `hover:ring-2 ${isQr ? 'hover:ring-amber-500/50' : 'hover:ring-emerald-500/50'}`
+            }`}
+            style={{
+              left: `${p.x}%`,
+              top: `${p.y}%`,
+              width: `${p.width}%`,
+              height: `${p.height}%`,
+            }}
+            onMouseDown={(e) => handleMouseDown(e, i, 'move')}
+            onTouchStart={(e) => handleTouchStart(e, i, 'move')}
           >
-            <span className="text-emerald-600 dark:text-emerald-400 font-bold text-lg drop-shadow-sm">
-              {i + 1}
-            </span>
-          </div>
+            {/* Placeholder body */}
+            <div
+              className={`w-full h-full border-2 border-dashed rounded-md flex items-center justify-center cursor-move select-none gap-1 px-1 ${
+                isQr
+                  ? 'border-purple-500/70 bg-purple-500/10'
+                  : 'border-emerald-500/70 bg-emerald-500/10'
+              }`}
+              style={{ borderRadius: `${p.borderRadius}px` }}
+            >
+              {isQr ? (
+                <>
+                  <QrCode className="size-4 text-purple-600 dark:text-purple-400 shrink-0" />
+                  <span className="text-purple-600 dark:text-purple-400 font-semibold text-[10px] leading-tight text-center">
+                    QR — digital copy link
+                  </span>
+                </>
+              ) : (
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold text-lg drop-shadow-sm">
+                  {i + 1}
+                </span>
+              )}
+            </div>
 
-          {/* Resize handles - only show when selected */}
-          {selectedPlaceholder === i && (
-            <>
-              {/* NW */}
-              <div
-                className="absolute -top-1 -left-1 w-3 h-3 bg-emerald-500 rounded-full cursor-nw-resize z-10"
-                onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'nw')}
-                onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'nw')}
-              />
-              {/* NE */}
-              <div
-                className="absolute -top-1 -right-1 w-3 h-3 bg-emerald-500 rounded-full cursor-ne-resize z-10"
-                onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'ne')}
-                onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'ne')}
-              />
-              {/* SW */}
-              <div
-                className="absolute -bottom-1 -left-1 w-3 h-3 bg-emerald-500 rounded-full cursor-sw-resize z-10"
-                onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'sw')}
-                onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'sw')}
-              />
-              {/* SE */}
-              <div
-                className="absolute -bottom-1 -right-1 w-3 h-3 bg-emerald-500 rounded-full cursor-se-resize z-10"
-                onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'se')}
-                onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'se')}
-              />
-            </>
-          )}
-        </div>
-      ))}
+            {/* Resize handles - only show when selected */}
+            {selectedPlaceholder === i && (
+              <>
+                {/* NW */}
+                <div
+                  className={`absolute -top-1 -left-1 w-3 h-3 rounded-full cursor-nw-resize z-10 ${isQr ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                  onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'nw')}
+                  onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'nw')}
+                />
+                {/* NE */}
+                <div
+                  className={`absolute -top-1 -right-1 w-3 h-3 rounded-full cursor-ne-resize z-10 ${isQr ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                  onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'ne')}
+                  onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'ne')}
+                />
+                {/* SW */}
+                <div
+                  className={`absolute -bottom-1 -left-1 w-3 h-3 rounded-full cursor-sw-resize z-10 ${isQr ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                  onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'sw')}
+                  onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'sw')}
+                />
+                {/* SE */}
+                <div
+                  className={`absolute -bottom-1 -right-1 w-3 h-3 rounded-full cursor-se-resize z-10 ${isQr ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                  onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'se')}
+                  onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'se')}
+                />
+              </>
+            )}
+          </div>
+        )
+      })}
       </div>
     </div>
   )
@@ -519,7 +562,7 @@ function PlaceholderCanvas({
 function MiniTemplatePreview({ template }: { template: TemplateItem }) {
   const placeholders: Placeholder[] = template.placeholders
     ? (() => {
-        try { return JSON.parse(template.placeholders) } catch { return [] }
+        try { return normalizePlaceholders(JSON.parse(template.placeholders)) } catch { return [] }
       })()
     : []
   const imageUrl = template.stripImageUrl || template.frameUrl
@@ -561,18 +604,33 @@ function MiniTemplatePreview({ template }: { template: TemplateItem }) {
             <Frame className="size-8 text-muted-foreground/40" />
           </div>
         )}
-        {placeholders.map((p, i) => (
-          <div
-            key={i}
-            className="absolute border border-emerald-500/50 bg-emerald-500/10 rounded-[2px]"
-            style={{
-              left: `${p.x}%`,
-              top: `${p.y}%`,
-              width: `${p.width}%`,
-              height: `${p.height}%`,
-            }}
-          />
-        ))}
+        {placeholders.map((p, i) =>
+          p.type === 'qr' ? (
+            <div
+              key={i}
+              className="absolute border border-purple-500/60 bg-purple-500/10 rounded-[2px] flex items-center justify-center"
+              style={{
+                left: `${p.x}%`,
+                top: `${p.y}%`,
+                width: `${p.width}%`,
+                height: `${p.height}%`,
+              }}
+            >
+              <QrCode className="size-3 text-purple-600 dark:text-purple-400" />
+            </div>
+          ) : (
+            <div
+              key={i}
+              className="absolute border border-emerald-500/50 bg-emerald-500/10 rounded-[2px]"
+              style={{
+                left: `${p.x}%`,
+                top: `${p.y}%`,
+                width: `${p.width}%`,
+                height: `${p.height}%`,
+              }}
+            />
+          )
+        )}
       </div>
     </div>
   )
@@ -804,7 +862,7 @@ export default function TemplatesPage() {
 
   function openEdit(template: TemplateItem) {
     const parsedPlaceholders: Placeholder[] = template.placeholders
-      ? (() => { try { return JSON.parse(template.placeholders) } catch { return [] } })()
+      ? (() => { try { return normalizePlaceholders(JSON.parse(template.placeholders)) } catch { return [] } })()
       : []
 
     setForm({
@@ -909,6 +967,24 @@ export default function TemplatesPage() {
     setSelectedPlaceholder(form.placeholders.length)
   }
 
+  function handleAddQrPlaceholder() {
+    const size = QR_PLACEHOLDER_SIZE // ~15% width, centered near the bottom
+    const newPh: Placeholder = {
+      x: (100 - size) / 2,
+      y: 100 - size - 5,
+      width: size,
+      height: size,
+      borderRadius: 4,
+      type: 'qr',
+    }
+    setForm((f) => ({
+      ...f,
+      layout: 'custom',
+      placeholders: [...f.placeholders, newPh],
+    }))
+    setSelectedPlaceholder(form.placeholders.length)
+  }
+
   function handleRemovePlaceholder(index: number) {
     setForm((f) => ({
       ...f,
@@ -961,6 +1037,10 @@ export default function TemplatesPage() {
   }
 
   const isPending = createMutation.isPending || updateMutation.isPending
+
+  // QR placeholder count for the wizard hint (renderer uses only the first QR)
+  const qrPlaceholderCount = form.placeholders.filter((p) => p.type === 'qr').length
+  const photoPlaceholderCount = form.placeholders.length - qrPlaceholderCount
 
   // FACILITATOR: show read-only template browser with selection
   if (isFacilitatorRole) {
@@ -1616,6 +1696,15 @@ export default function TemplatesPage() {
                       <Plus className="size-3.5" />
                       Add Placeholder
                     </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="gap-1 border-purple-500/50 text-purple-700 dark:text-purple-400 hover:bg-purple-500/10 hover:text-purple-700 dark:hover:text-purple-300"
+                      onClick={handleAddQrPlaceholder}
+                    >
+                      <QrCode className="size-3.5" />
+                      Add QR Placeholder
+                    </Button>
                     {selectedPlaceholder !== null && (
                       <Button
                         variant="outline"
@@ -1627,10 +1716,25 @@ export default function TemplatesPage() {
                         Remove #{selectedPlaceholder + 1}
                       </Button>
                     )}
-                    {form.placeholders.length > 0 && (
+                    {photoPlaceholderCount > 0 && (
                       <Badge variant="secondary" className="gap-1">
-                        {form.placeholders.length} photo slot{form.placeholders.length !== 1 ? 's' : ''}
+                        {photoPlaceholderCount} photo slot{photoPlaceholderCount !== 1 ? 's' : ''}
                       </Badge>
+                    )}
+                    {qrPlaceholderCount > 0 && (
+                      <Badge
+                        variant="secondary"
+                        className="gap-1 border-purple-500/40 bg-purple-500/10 text-purple-700 dark:text-purple-400"
+                      >
+                        <QrCode className="size-3" />
+                        {qrPlaceholderCount} QR{qrPlaceholderCount !== 1 ? 's' : ''}
+                      </Badge>
+                    )}
+                    {qrPlaceholderCount > 1 && (
+                      <span className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                        <QrCode className="size-3 shrink-0" />
+                        Only the first QR placeholder is used
+                      </span>
                     )}
                     {form.layout && (
                       <Badge variant="outline" className="gap-1">
@@ -1638,6 +1742,14 @@ export default function TemplatesPage() {
                         {form.layout}
                       </Badge>
                     )}
+                  </div>
+
+                  {/* QR explainer */}
+                  <div className="rounded-lg border border-purple-500/30 bg-purple-500/5 p-3 flex items-start gap-2">
+                    <QrCode className="size-4 text-purple-600 dark:text-purple-400 shrink-0 mt-0.5" />
+                    <p className="text-xs text-muted-foreground">
+                      Guests scan the QR to open the digital copy of their photostrip. The link expires after the admin-set duration (see Settings).
+                    </p>
                   </div>
 
                   {/* Visual Canvas */}
@@ -1659,7 +1771,22 @@ export default function TemplatesPage() {
                   {/* Selected placeholder properties */}
                   {selectedPlaceholder !== null && form.placeholders[selectedPlaceholder] && (
                     <div className="bg-muted/50 rounded-lg p-4 space-y-3">
-                      <Label className="text-sm font-medium">Placeholder #{selectedPlaceholder + 1} Properties</Label>
+                      <div className="flex items-center flex-wrap gap-2">
+                        <Label className="text-sm font-medium">Placeholder #{selectedPlaceholder + 1} Properties</Label>
+                        {form.placeholders[selectedPlaceholder].type === 'qr' ? (
+                          <Badge
+                            variant="outline"
+                            className="gap-1 border-purple-500/40 bg-purple-500/10 text-purple-700 dark:text-purple-400"
+                          >
+                            <QrCode className="size-3" />
+                            QR — digital copy link
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline" className="gap-1">
+                            Photo slot
+                          </Badge>
+                        )}
+                      </div>
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <Label className="text-xs text-muted-foreground">X Position (%)</Label>
