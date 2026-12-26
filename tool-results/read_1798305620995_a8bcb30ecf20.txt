@@ -1,0 +1,1127 @@
+     1→'use client'
+     2→
+     3→import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+     4→import {
+     5→  Camera,
+     6→  CameraOff,
+     7→  ImageIcon,
+     8→  Palette,
+     9→  Sparkles,
+    10→  Aperture,
+    11→  Upload,
+    12→  X,
+    13→  AlertCircle,
+    14→  Loader2,
+    15→} from 'lucide-react'
+    16→import { Button } from '@/components/ui/button'
+    17→import { Card, CardContent } from '@/components/ui/card'
+    18→
+    19→// ── Background option types ─────────────────────────────────────────
+    20→type BackgroundType = 'none' | 'blur' | 'color' | 'gradient' | 'image' | 'custom'
+    21→
+    22→interface BackgroundOption {
+    23→  id: string
+    24→  type: BackgroundType
+    25→  label: string
+    26→  value: string
+    27→  preview: string
+    28→}
+    29→
+    30→// ── Built-in backgrounds ───────────────────────────────────────────
+    31→const BUILT_IN_BACKGROUNDS: BackgroundOption[] = [
+    32→  { id: 'none', type: 'none', label: 'None', value: '', preview: 'bg-stone-700' },
+    33→  { id: 'blur', type: 'blur', label: 'Blur', value: '', preview: 'bg-stone-600 blur-[2px]' },
+    34→  // Solid colors
+    35→  { id: 'color-teal', type: 'color', label: 'Deep Teal', value: '#115e59', preview: 'bg-teal-800' },
+    36→  { id: 'color-amber', type: 'color', label: 'Warm Amber', value: '#92400e', preview: 'bg-amber-800' },
+    37→  { id: 'color-stone', type: 'color', label: 'Stone Gray', value: '#44403c', preview: 'bg-stone-700' },
+    38→  { id: 'color-emerald', type: 'color', label: 'Emerald', value: '#065f46', preview: 'bg-emerald-800' },
+    39→  // Gradients
+    40→  {
+    41→    id: 'grad-1',
+    42→    type: 'gradient',
+    43→    label: 'Sunset',
+    44→    value: 'linear-gradient(135deg, #92400e 0%, #b45309 50%, #dc2626 100%)',
+    45→    preview: 'bg-gradient-to-br from-amber-800 via-amber-700 to-red-700',
+    46→  },
+    47→  {
+    48→    id: 'grad-2',
+    49→    type: 'gradient',
+    50→    label: 'Ocean',
+    51→    value: 'linear-gradient(135deg, #115e59 0%, #0e7490 50%, #1e40af 100%)',
+    52→    preview: 'bg-gradient-to-br from-teal-800 via-cyan-800 to-blue-900',
+    53→  },
+    54→  {
+    55→    id: 'grad-3',
+    56→    type: 'gradient',
+    57→    label: 'Forest',
+    58→    value: 'linear-gradient(135deg, #065f46 0%, #166534 50%, #1a2e05 100%)',
+    59→    preview: 'bg-gradient-to-br from-emerald-800 via-green-800 to-lime-950',
+    60→  },
+    61→  {
+    62→    id: 'grad-4',
+    63→    type: 'gradient',
+    64→    label: 'Dusk',
+    65→    value: 'linear-gradient(135deg, #312e81 0%, #581c87 50%, #831843 100%)',
+    66→    preview: 'bg-gradient-to-br from-indigo-900 via-purple-900 to-pink-900',
+    67→  },
+    68→]
+    69→
+    70→// ── Component props ─────────────────────────────────────────────────
+    71→interface VirtualBackgroundProps {
+    72→  onCapture?: (imageDataUrl: string) => void
+    73→}
+    74→
+    75→// ── Default canvas dimensions ──────────────────────────────────────
+    76→const DEFAULT_VIDEO_WIDTH = 1280
+    77→const DEFAULT_VIDEO_HEIGHT = 720
+    78→
+    79→/* ------------------------------------------------------------------ */
+    80→/*  Strategy: VIDEO is always the primary display.                    */
+    81→/*  Canvas overlays ONLY when virtual background is active.           */
+    82→/* ------------------------------------------------------------------ */
+    83→
+    84→export default function VirtualBackground({ onCapture }: VirtualBackgroundProps) {
+    85→  // ── State ─────────────────────────────────────────────────────────
+    86→  const [cameraActive, setCameraActive] = useState(false)
+    87→  const [selectedBg, setSelectedBg] = useState<string>('none')
+    88→  const [error, setError] = useState<string | null>(null)
+    89→  const [capturing, setCapturing] = useState(false)
+    90→  const [customBackgrounds, setCustomBackgrounds] = useState<BackgroundOption[]>([])
+    91→  const [modelLoading, setModelLoading] = useState(false)
+    92→  const [segmentationReady, setSegmentationReady] = useState(false)
+    93→  const [segmentationError, setSegmentationError] = useState<string | null>(null)
+    94→  const [segmentationMaskFailed, setSegmentationMaskFailed] = useState(false)
+    95→
+    96→  const allBackgrounds = useMemo(
+    97→    () => [...BUILT_IN_BACKGROUNDS, ...customBackgrounds],
+    98→    [customBackgrounds]
+    99→  )
+   100→
+   101→  // ── Derived: is virtual BG active? ──
+   102→  const currentBg = allBackgrounds.find((b) => b.id === selectedBg)
+   103→  const isVirtualBgActive = currentBg && currentBg.type !== 'none'
+   104→
+   105→  // ── Refs ──────────────────────────────────────────────────────────
+   106→  const videoRef = useRef<HTMLVideoElement>(null)
+   107→  const canvasRef = useRef<HTMLCanvasElement>(null)
+   108→  const maskCanvasRef = useRef<HTMLCanvasElement | null>(null)
+   109→  const personCanvasRef = useRef<HTMLCanvasElement | null>(null)
+   110→  const streamRef = useRef<MediaStream | null>(null)
+   111→  const bgImageRef = useRef<HTMLImageElement | null>(null)
+   112→  const animFrameRef = useRef<number>(0)
+   113→  const segmenterRef = useRef<any>(null)
+   114→  const fileInputRef = useRef<HTMLInputElement>(null)
+   115→  const lastSegmentTimeRef = useRef<number>(0)
+   116→  const cameraActiveRef = useRef<boolean>(false)
+   117→  const canvasSizeRef = useRef<{ w: number; h: number }>({ w: DEFAULT_VIDEO_WIDTH, h: DEFAULT_VIDEO_HEIGHT })
+   118→  const selectedBgRef = useRef<string>(selectedBg)
+   119→  const allBackgroundsRef = useRef<BackgroundOption[]>(allBackgrounds)
+   120→  const isVirtualBgActiveRef = useRef<boolean>(false)
+   121→  const maskFailCountRef = useRef(0)
+   122→  const segmentationMaskFailedRef = useRef(false)
+   123→
+   124→  // ── Keep refs in sync ──
+   125→  useEffect(() => { cameraActiveRef.current = cameraActive }, [cameraActive])
+   126→  useEffect(() => { selectedBgRef.current = selectedBg }, [selectedBg])
+   127→  useEffect(() => { allBackgroundsRef.current = allBackgrounds }, [allBackgrounds])
+   128→  useEffect(() => { isVirtualBgActiveRef.current = !!isVirtualBgActive }, [isVirtualBgActive])
+   129→
+   130→  // ── Initialize MediaPipe segmentation ──
+   131→  useEffect(() => {
+   132→    let cancelled = false
+   133→
+   134→    async function initSegmentation() {
+   135→      try {
+   136→        setModelLoading(true)
+   137→        setSegmentationError(null)
+   138→
+   139→        const visionModule = await import('@mediapipe/tasks-vision')
+   140→        const { FilesetResolver, ImageSegmenter } = visionModule
+   141→
+   142→        if (cancelled) return
+   143→
+   144→        const vision = await FilesetResolver.forVisionTasks(
+   145→          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm'
+   146→        )
+   147→
+   148→        if (cancelled) return
+   149→
+   150→        let segmenter
+   151→        try {
+   152→          segmenter = await ImageSegmenter.createFromOptions(vision, {
+   153→            baseOptions: {
+   154→              modelAssetPath:
+   155→                'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',
+   156→              delegate: 'GPU',
+   157→            },
+   158→            runningMode: 'VIDEO',
+   159→            outputCategoryMask: true,
+   160→            outputConfidenceMasks: false,
+   161→          })
+   162→        } catch {
+   163→          if (cancelled) return
+   164→          segmenter = await ImageSegmenter.createFromOptions(vision, {
+   165→            baseOptions: {
+   166→              modelAssetPath:
+   167→                'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',
+   168→              delegate: 'CPU',
+   169→            },
+   170→            runningMode: 'VIDEO',
+   171→            outputCategoryMask: true,
+   172→            outputConfidenceMasks: false,
+   173→          })
+   174→        }
+   175→
+   176→        if (cancelled) {
+   177→          segmenter.close()
+   178→          return
+   179→        }
+   180→
+   181→        segmenterRef.current = segmenter
+   182→        setSegmentationReady(true)
+   183→        setModelLoading(false)
+   184→      } catch (err) {
+   185→        console.warn('Failed to initialize selfie segmentation:', err)
+   186→        if (!cancelled) {
+   187→          setModelLoading(false)
+   188→          setSegmentationReady(false)
+   189→          setSegmentationError(
+   190→            'AI background removal unavailable. You can still use the camera without virtual backgrounds.'
+   191→          )
+   192→        }
+   193→      }
+   194→    }
+   195→
+   196→    initSegmentation()
+   197→
+   198→    return () => {
+   199→      cancelled = true
+   200→      if (segmenterRef.current) {
+   201→        try { segmenterRef.current.close() } catch { /* ignore */ }
+   202→        segmenterRef.current = null
+   203→      }
+   204→    }
+   205→  }, [])
+   206→
+   207→  // ── Load background image + reset mask state when BG changes ──
+   208→  useEffect(() => {
+   209→    // Reset mask failure tracking when background changes
+   210→    maskFailCountRef.current = 0
+   211→    segmentationMaskFailedRef.current = false
+   212→    setSegmentationMaskFailed(false)
+   213→    maskCanvasRef.current = null
+   214→
+   215→    const bg = allBackgrounds.find((b) => b.id === selectedBg)
+   216→    if (bg?.type === 'image' || bg?.type === 'custom') {
+   217→      const img = new Image()
+   218→      img.crossOrigin = 'anonymous'
+   219→      img.src = bg.value
+   220→      img.onload = () => { bgImageRef.current = img }
+   221→      img.onerror = () => { bgImageRef.current = null }
+   222→    } else {
+   223→      bgImageRef.current = null
+   224→    }
+   225→  }, [selectedBg, allBackgrounds])
+   226→
+   227→  // ── Ensure offscreen canvases ──
+   228→  const ensureOffscreenCanvas = useCallback(
+   229→    (ref: React.MutableRefObject<HTMLCanvasElement | null>) => {
+   230→      const { w, h } = canvasSizeRef.current
+   231→      if (!ref.current || ref.current.width !== w || ref.current.height !== h) {
+   232→        const c = document.createElement('canvas')
+   233→        c.width = w
+   234→        c.height = h
+   235→        ref.current = c
+   236→      }
+   237→      return ref.current
+   238→    },
+   239→    []
+   240→  )
+   241→
+   242→  // ── Draw background ──
+   243→  const drawBackground = useCallback(
+   244→    (ctx: CanvasRenderingContext2D, width: number, height: number) => {
+   245→      const bg = allBackgroundsRef.current.find((b) => b.id === selectedBgRef.current)
+   246→      if (!bg || bg.type === 'none') {
+   247→        ctx.fillStyle = '#1c1917'
+   248→        ctx.fillRect(0, 0, width, height)
+   249→        return
+   250→      }
+   251→
+   252→      if (bg.type === 'blur') {
+   253→        ctx.save()
+   254→        ctx.filter = 'blur(16px) brightness(0.7)'
+   255→        if (videoRef.current && videoRef.current.readyState >= 2) {
+   256→          ctx.translate(width, 0)
+   257→          ctx.scale(-1, 1)
+   258→          ctx.drawImage(videoRef.current, 0, 0, width, height)
+   259→        }
+   260→        ctx.filter = 'none'
+   261→        ctx.restore()
+   262→      } else if (bg.type === 'color') {
+   263→        ctx.fillStyle = bg.value
+   264→        ctx.fillRect(0, 0, width, height)
+   265→      } else if (bg.type === 'gradient') {
+   266→        const colors = bg.value.match(/#[0-9a-fA-F]{6}/g)
+   267→        if (colors && colors.length >= 2) {
+   268→          const g = ctx.createLinearGradient(0, 0, width, height)
+   269→          const step = 1 / (colors.length - 1)
+   270→          colors.forEach((c: string, i: number) => {
+   271→            g.addColorStop(Math.min(i * step, 1), c)
+   272→          })
+   273→          ctx.fillStyle = g
+   274→        } else {
+   275→          ctx.fillStyle = '#44403c'
+   276→        }
+   277→        ctx.fillRect(0, 0, width, height)
+   278→      } else if ((bg.type === 'image' || bg.type === 'custom') && bgImageRef.current) {
+   279→        const img = bgImageRef.current
+   280→        const imgAspect = img.width / img.height
+   281→        const canvasAspect = width / height
+   282→        let drawW: number, drawH: number, drawX: number, drawY: number
+   283→        if (imgAspect > canvasAspect) {
+   284→          drawH = height
+   285→          drawW = height * imgAspect
+   286→          drawX = (width - drawW) / 2
+   287→          drawY = 0
+   288→        } else {
+   289→          drawW = width
+   290→          drawH = width / imgAspect
+   291→          drawX = 0
+   292→          drawY = (height - drawH) / 2
+   293→        }
+   294→        ctx.drawImage(img, drawX, drawY, drawW, drawH)
+   295→      } else {
+   296→        ctx.fillStyle = '#1c1917'
+   297→        ctx.fillRect(0, 0, width, height)
+   298→      }
+   299→    },
+   300→    []
+   301→  )
+   302→
+   303→  // ── Process segmentation mask ──
+   304→  // CRITICAL: We try SYNCHRONOUS strategies first because the WebGL framebuffer
+   305→  // can be recycled by the next segmentForVideo() call before async strategies resolve.
+   306→  // Only fall back to async createImageBitmap if sync methods fail.
+   307→  const processMaskAsync = useCallback(
+   308→    async (categoryMask: any, width: number, height: number): Promise<HTMLCanvasElement | null> => {
+   309→      try {
+   310→        const maskCanvas = ensureOffscreenCanvas(maskCanvasRef)
+   311→        const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true })
+   312→        if (!maskCtx) {
+   313→          maskCanvasRef.current = null
+   314→          return null
+   315→        }
+   316→
+   317→        maskCtx.clearRect(0, 0, width, height)
+   318→
+   319→        let drawSucceeded = false
+   320→
+   321→        // === SYNCHRONOUS STRATEGIES (tried first — no await, no WebGL recycling risk) ===
+   322→
+   323→        // Strategy 0: Official MediaPipe API — MPMask.getAsUint8Array()
+   324→        // This is the documented readback method for tasks-vision 0.10.x and works
+   325→        // with both GPU (WebGL→CPU transfer) and CPU delegates. The raw mask is
+   326→        // resized (nearest-neighbor) to the full frame size as it is written.
+   327→        if (!drawSucceeded && typeof categoryMask?.getAsUint8Array === 'function') {
+   328→          try {
+   329→            const raw = categoryMask.getAsUint8Array()
+   330→            const mw = categoryMask.width || width
+   331→            const mh = categoryMask.height || height
+   332→            if (raw instanceof Uint8Array && raw.length >= mw * mh && mw > 0 && mh > 0) {
+   333→              const imgData = maskCtx.createImageData(width, height)
+   334→              const out = imgData.data
+   335→              for (let y = 0; y < height; y++) {
+   336→                const sy = Math.min(mh - 1, Math.floor((y * mh) / height))
+   337→                for (let x = 0; x < width; x++) {
+   338→                  const sx = Math.min(mw - 1, Math.floor((x * mw) / width))
+   339→                  const v = raw[sy * mw + sx]
+   340→                  const i = (y * width + x) * 4
+   341→                  out[i] = v
+   342→                  out[i + 1] = v
+   343→                  out[i + 2] = v
+   344→                  out[i + 3] = 255
+   345→                }
+   346→              }
+   347→              maskCtx.putImageData(imgData, 0, 0)
+   348→              drawSucceeded = true
+   349→            }
+   350→          } catch { /* fallthrough */ }
+   351→        }
+   352→
+   353→        // Strategy 1: Synchronous drawImage from categoryMask directly (MPImage is a valid ImageBitmapSource)
+   354→        if (!drawSucceeded) {
+   355→          try {
+   356→            maskCtx.drawImage(categoryMask, 0, 0, width, height)
+   357→            // Verify pixels were actually drawn
+   358→            const testPixel = maskCtx.getImageData(0, 0, 1, 1).data
+   359→            if (testPixel[3] > 0 || testPixel[0] > 0 || testPixel[1] > 0 || testPixel[2] > 0) {
+   360→              drawSucceeded = true
+   361→            }
+   362→          } catch { /* fallthrough */ }
+   363→        }
+   364→
+   365→        // Strategy 2: Synchronous drawImage from categoryMask.canvas
+   366→        if (!drawSucceeded && categoryMask?.canvas) {
+   367→          try {
+   368→            maskCtx.drawImage(categoryMask.canvas, 0, 0, width, height)
+   369→            const testPixel = maskCtx.getImageData(0, 0, 1, 1).data
+   370→            if (testPixel[3] > 0 || testPixel[0] > 0 || testPixel[1] > 0 || testPixel[2] > 0) {
+   371→              drawSucceeded = true
+   372→            }
+   373→          } catch { /* fallthrough */ }
+   374→        }
+   375→
+   376→        // Strategy 3: Try MPImage's getImageData() method (synchronous)
+   377→        if (!drawSucceeded) {
+   378→          try {
+   379→            if (typeof categoryMask?.getImageData === 'function') {
+   380→              const imgData = categoryMask.getImageData()
+   381→              maskCtx.putImageData(imgData, 0, 0)
+   382→              drawSucceeded = true
+   383→            }
+   384→          } catch { /* fallthrough */ }
+   385→        }
+   386→
+   387→        // Strategy 4: Try using categoryMask as raw typed array with width/height (synchronous)
+   388→        if (!drawSucceeded) {
+   389→          try {
+   390→            const maskWidth = categoryMask?.width ?? width
+   391→            const maskHeight = categoryMask?.height ?? height
+   392→            const rawData = categoryMask?.data ?? categoryMask
+   393→            if (
+   394→              (rawData instanceof Uint8Array ||
+   395→                rawData instanceof Uint8ClampedArray ||
+   396→                rawData instanceof Float32Array) &&
+   397→              rawData.length >= maskWidth * maskHeight
+   398→            ) {
+   399→              const imgData = maskCtx.createImageData(maskWidth, maskHeight)
+   400→              for (let i = 0; i < maskWidth * maskHeight; i++) {
+   401→                const val = rawData instanceof Float32Array
+   402→                  ? Math.round(rawData[i] * 255)
+   403→                  : rawData[i]
+   404→                imgData.data[i * 4] = val
+   405→                imgData.data[i * 4 + 1] = val
+   406→                imgData.data[i * 4 + 2] = val
+   407→                imgData.data[i * 4 + 3] = 255
+   408→              }
+   409→              maskCtx.putImageData(imgData, 0, 0)
+   410→              drawSucceeded = true
+   411→            }
+   412→          } catch { /* fallthrough */ }
+   413→        }
+   414→
+   415→        // === ASYNC STRATEGIES (fallback — may fail if WebGL framebuffer is recycled) ===
+   416→
+   417→        // Strategy 5: Use createImageBitmap on categoryMask.canvas
+   418→        if (!drawSucceeded && categoryMask?.canvas) {
+   419→          try {
+   420→            const bitmap = await createImageBitmap(categoryMask.canvas)
+   421→            maskCtx.drawImage(bitmap, 0, 0, width, height)
+   422→            bitmap.close()
+   423→            const testPixel = maskCtx.getImageData(0, 0, 1, 1).data
+   424→            if (testPixel[3] > 0 || testPixel[0] > 0 || testPixel[1] > 0 || testPixel[2] > 0) {
+   425→              drawSucceeded = true
+   426→            }
+   427→          } catch { /* fallthrough */ }
+   428→        }
+   429→
+   430→        // Strategy 6: Use createImageBitmap on categoryMask directly
+   431→        if (!drawSucceeded) {
+   432→          try {
+   433→            const bitmap = await createImageBitmap(categoryMask)
+   434→            maskCtx.drawImage(bitmap, 0, 0, width, height)
+   435→            bitmap.close()
+   436→            const testPixel = maskCtx.getImageData(0, 0, 1, 1).data
+   437→            if (testPixel[3] > 0 || testPixel[0] > 0 || testPixel[1] > 0 || testPixel[2] > 0) {
+   438→              drawSucceeded = true
+   439→            }
+   440→          } catch { /* fallthrough */ }
+   441→        }
+   442→
+   443→        if (!drawSucceeded) {
+   444→          console.warn('processMaskAsync: Could not extract data from categoryMask — all strategies failed')
+   445→          maskCanvasRef.current = null
+   446→          return null
+   447→        }
+   448→
+   449→        // Read back the mask data to create binary person/background mask
+   450→        const maskData = maskCtx.getImageData(0, 0, width, height)
+   451→        const pixels = maskData.data
+   452→
+   453→        // Detect pixel value range from first 400 pixels (1600 bytes / 4 channels):
+   454→        // selfie_segmenter float16 returns category 0 = background, 1 = person.
+   455→        // When drawn on a 2D canvas, values may appear as:
+   456→        //   - 0/1 in uint8 (float16, needs scaling * 255)
+   457→        //   - 0/255 in uint8 (proper scale)
+   458→        let maxVal = 0
+   459→        for (let i = 0; i < Math.min(pixels.length, 1600); i += 4) {
+   460→          if (pixels[i] > maxVal) maxVal = pixels[i]
+   461→        }
+   462→
+   463→        // If maxVal <= 1, the model returned float16-style 0/1 values — scale by 255
+   464→        const needsScaling = maxVal <= 1
+   465→
+   466→        let personPixelCount = 0
+   467→        for (let i = 0; i < pixels.length; i += 4) {
+   468→          const category = needsScaling ? pixels[i] * 255 : pixels[i]
+   469→          // NOTE: MediaPipe selfie segmentation category mask is INVERTED relative to intuition:
+   470→          // category 0 = PERSON (foreground), non-zero = background. Verified against production
+   471→          // screenshots (2026-02): treating `category > 0` as person painted the background
+   472→          // image ONTO the subject. Keep this inversion.
+   473→          const isPerson = category === 0
+   474→          if (isPerson) personPixelCount++
+   475→          pixels[i] = 255     // R
+   476→          pixels[i + 1] = 255 // G
+   477→          pixels[i + 2] = 255 // B
+   478→          pixels[i + 3] = isPerson ? 255 : 0 // Alpha
+   479→        }
+   480→
+   481→        // If no person pixels found, the mask is invalid
+   482→        if (personPixelCount === 0) {
+   483→          console.warn('processMaskAsync: No person pixels detected in mask — mask is invalid')
+   484→          maskCanvasRef.current = null
+   485→          return null
+   486→        }
+   487→
+   488→        maskCtx.putImageData(maskData, 0, 0)
+   489→        return maskCanvas
+   490→      } catch (err) {
+   491→        console.warn('processMaskAsync: Unexpected error:', err)
+   492→        maskCanvasRef.current = null
+   493→        return null
+   494→      }
+   495→    },
+   496→    [ensureOffscreenCanvas]
+   497→  )
+   498→
+   499→  // ── Draw background + full video (no masking) ──
+   500→  // Used as fallback when segmentation fails or mask is unavailable
+   501→  const drawBgPlusVideo = useCallback(
+   502→    (ctx: CanvasRenderingContext2D, video: HTMLVideoElement, width: number, height: number) => {
+   503→      ctx.clearRect(0, 0, width, height)
+   504→      drawBackground(ctx, width, height)
+   505→      ctx.save()
+   506→      ctx.globalAlpha = 1
+   507→      ctx.translate(width, 0)
+   508→      ctx.scale(-1, 1)
+   509→      ctx.drawImage(video, 0, 0, width, height)
+   510→      ctx.restore()
+   511→    },
+   512→    [drawBackground]
+   513→  )
+   514→
+   515→  // ── Main render loop — ONLY runs when virtual BG is active ──
+   516→  const renderFrame = useCallback(() => {
+   517→    if (!cameraActiveRef.current || !isVirtualBgActiveRef.current) return
+   518→
+   519→    const video = videoRef.current
+   520→    const canvas = canvasRef.current
+   521→    if (!video || !canvas) {
+   522→      animFrameRef.current = requestAnimationFrame(renderFrame)
+   523→      return
+   524→    }
+   525→
+   526→    if (video.readyState < 2) {
+   527→      animFrameRef.current = requestAnimationFrame(renderFrame)
+   528→      return
+   529→    }
+   530→
+   531→    const ctx = canvas.getContext('2d')
+   532→    if (!ctx) return
+   533→
+   534→    const width = canvas.width
+   535→    const height = canvas.height
+   536→
+   537→    // If no segmentation available, draw background + full video (no person separation)
+   538→    if (!segmenterRef.current || !segmentationReady) {
+   539→      drawBgPlusVideo(ctx, video, width, height)
+   540→      animFrameRef.current = requestAnimationFrame(renderFrame)
+   541→      return
+   542→    }
+   543→
+   544→    // Run segmentation
+   545→    const now = performance.now()
+   546→    const maskCanvas: HTMLCanvasElement | null = maskCanvasRef.current
+   547→
+   548→    if (now - lastSegmentTimeRef.current > 66) {
+   549→      try {
+   550→        const result = segmenterRef.current.segmentForVideo(video, now)
+   551→        lastSegmentTimeRef.current = now
+   552→        if (result && result.categoryMask) {
+   553→          // Fire-and-forget async processing — double-buffer pattern:
+   554→          // render loop reads from maskCanvasRef.current while async updates it
+   555→          processMaskAsync(result.categoryMask, width, height).then(mask => {
+   556→            if (mask) {
+   557→              maskCanvasRef.current = mask
+   558→              maskFailCountRef.current = 0
+   559→              if (segmentationMaskFailedRef.current) {
+   560→                segmentationMaskFailedRef.current = false
+   561→                setSegmentationMaskFailed(false)
+   562→              }
+   563→            } else {
+   564→              maskFailCountRef.current++
+   565→              if (maskFailCountRef.current > 10 && !segmentationMaskFailedRef.current) {
+   566→                segmentationMaskFailedRef.current = true
+   567→                setSegmentationMaskFailed(true)
+   568→              }
+   569→            }
+   570→          }).catch(() => {
+   571→            maskFailCountRef.current++
+   572→            if (maskFailCountRef.current > 10 && !segmentationMaskFailedRef.current) {
+   573→              segmentationMaskFailedRef.current = true
+   574→              setSegmentationMaskFailed(true)
+   575→            }
+   576→          })
+   577→        }
+   578→      } catch {
+   579→        maskFailCountRef.current++
+   580→        if (maskFailCountRef.current > 10 && !segmentationMaskFailedRef.current) {
+   581→          segmentationMaskFailedRef.current = true
+   582→          setSegmentationMaskFailed(true)
+   583→        }
+   584→      }
+   585→    }
+   586→
+   587→    // Composite
+   588→    if (maskCanvas) {
+   589→      const personCanvas = ensureOffscreenCanvas(personCanvasRef)
+   590→      const personCtx = personCanvas.getContext('2d')
+   591→      if (personCtx) {
+   592→        personCtx.clearRect(0, 0, width, height)
+   593→        personCtx.drawImage(maskCanvas, 0, 0, width, height)
+   594→
+   595→        personCtx.globalCompositeOperation = 'source-in'
+   596→        personCtx.save()
+   597→        personCtx.translate(width, 0)
+   598→        personCtx.scale(-1, 1)
+   599→        personCtx.drawImage(video, 0, 0, width, height)
+   600→        personCtx.restore()
+   601→        personCtx.globalCompositeOperation = 'source-over'
+   602→
+   603→        ctx.clearRect(0, 0, width, height)
+   604→        drawBackground(ctx, width, height)
+   605→        ctx.drawImage(personCanvas, 0, 0, width, height)
+   606→      } else {
+   607→        // personCtx unavailable — fallback to bg + full video
+   608→        drawBgPlusVideo(ctx, video, width, height)
+   609→      }
+   610→    } else {
+   611→      // No valid mask available — draw background + full video (no masking)
+   612→      drawBgPlusVideo(ctx, video, width, height)
+   613→    }
+   614→
+   615→    animFrameRef.current = requestAnimationFrame(renderFrame)
+   616→  }, [segmentationReady, drawBackground, drawBgPlusVideo, processMaskAsync, ensureOffscreenCanvas])
+   617→
+   618→  // ── Start/stop render loop ──
+   619→  useEffect(() => {
+   620→    if (cameraActive && isVirtualBgActive) {
+   621→      let retryTimer: ReturnType<typeof setTimeout> | null = null
+   622→
+   623→      // Set canvas dimensions — wait for video metadata to be loaded
+   624→      const setCanvasSize = () => {
+   625→        const video = videoRef.current
+   626→        const canvas = canvasRef.current
+   627→        if (!video || !canvas) return false
+   628→
+   629→        if (video.readyState >= 2 && video.videoWidth > 0) {
+   630→          canvas.width = video.videoWidth
+   631→          canvas.height = video.videoHeight
+   632→          canvasSizeRef.current = { w: video.videoWidth, h: video.videoHeight }
+   633→          maskCanvasRef.current = null
+   634→          personCanvasRef.current = null
+   635→          return true
+   636→        }
+   637→
+   638→        // Video not ready yet — use defaults, will be corrected on first frame
+   639→        canvas.width = DEFAULT_VIDEO_WIDTH
+   640→        canvas.height = DEFAULT_VIDEO_HEIGHT
+   641→        canvasSizeRef.current = { w: DEFAULT_VIDEO_WIDTH, h: DEFAULT_VIDEO_HEIGHT }
+   642→        maskCanvasRef.current = null
+   643→        personCanvasRef.current = null
+   644→        return true
+   645→      }
+   646→
+   647→      const sizeSet = setCanvasSize()
+   648→
+   649→      // If video wasn't ready yet, retry after a short delay for metadata
+   650→      if (!sizeSet || (videoRef.current && videoRef.current.readyState < 2)) {
+   651→        retryTimer = setTimeout(() => {
+   652→          setCanvasSize()
+   653→          // Update canvas size ref in case dimensions changed
+   654→          const video = videoRef.current
+   655→          if (video && video.readyState >= 2 && video.videoWidth > 0) {
+   656→            const canvas = canvasRef.current
+   657→            if (canvas) {
+   658→              canvas.width = video.videoWidth
+   659→              canvas.height = video.videoHeight
+   660→              canvasSizeRef.current = { w: video.videoWidth, h: video.videoHeight }
+   661→              maskCanvasRef.current = null
+   662→              personCanvasRef.current = null
+   663→            }
+   664→          }
+   665→        }, 500)
+   666→      }
+   667→
+   668→      animFrameRef.current = requestAnimationFrame(renderFrame)
+   669→
+   670→      return () => {
+   671→        if (retryTimer) clearTimeout(retryTimer)
+   672→        if (animFrameRef.current) {
+   673→          cancelAnimationFrame(animFrameRef.current)
+   674→          animFrameRef.current = 0
+   675→        }
+   676→      }
+   677→    }
+   678→    return () => {
+   679→      if (animFrameRef.current) {
+   680→        cancelAnimationFrame(animFrameRef.current)
+   681→        animFrameRef.current = 0
+   682→      }
+   683→    }
+   684→  }, [cameraActive, isVirtualBgActive, renderFrame])
+   685→
+   686→  // ── Start camera ──
+   687→  // Step 1: Acquire stream, set cameraActive=true (mounts the <video>)
+   688→  const startCamera = useCallback(async () => {
+   689→    setError(null)
+   690→
+   691→    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+   692→      setError('Camera is not supported in this environment.')
+   693→      return
+   694→    }
+   695→
+   696→    try {
+   697→      const stream = await navigator.mediaDevices.getUserMedia({
+   698→        video: {
+   699→          width: { ideal: 1280 },
+   700→          height: { ideal: 720 },
+   701→          facingMode: 'user',
+   702→        },
+   703→        audio: false,
+   704→      })
+   705→      streamRef.current = stream
+   706→
+   707→      // Setting cameraActive=true mounts the <video>.
+   708→      // The useEffect below will attach the stream and call play().
+   709→      setCameraActive(true)
+   710→    } catch (err) {
+   711→      let message = 'An unexpected error occurred while accessing the camera.'
+   712→
+   713→      if (err instanceof DOMException) {
+   714→        switch (err.name) {
+   715→          case 'NotAllowedError':
+   716→            message = 'Camera access denied. Please allow camera permissions and try again.'
+   717→            break
+   718→          case 'NotFoundError':
+   719→            message = 'No camera found. Please connect a camera and try again.'
+   720→            break
+   721→          case 'NotReadableError':
+   722→            message = 'Camera is already in use by another application.'
+   723→            break
+   724→          case 'OverconstrainedError':
+   725→            message = 'Camera does not support the requested resolution. Try a different camera.'
+   726→            break
+   727→          default:
+   728→            message = `Camera error: ${err.message}`
+   729→        }
+   730→      }
+   731→
+   732→      setError(message)
+   733→      setCameraActive(false)
+   734→    }
+   735→  }, [])
+   736→
+   737→  // ── Step 2: When cameraActive becomes true and video mounts, attach stream ──
+   738→  useEffect(() => {
+   739→    if (!cameraActive) return
+   740→
+   741→    const video = videoRef.current
+   742→    const stream = streamRef.current
+   743→    if (!video || !stream) return
+   744→
+   745→    video.srcObject = stream
+   746→    video.play().catch(() => {
+   747→      video.muted = true
+   748→      video.play().catch(() => {
+   749→        setError('Failed to start video playback. Please try again.')
+   750→        setCameraActive(false)
+   751→      })
+   752→    })
+   753→  }, [cameraActive])
+   754→
+   755→  // ── Stop camera ──
+   756→  const stopCamera = useCallback(() => {
+   757→    if (animFrameRef.current) {
+   758→      cancelAnimationFrame(animFrameRef.current)
+   759→      animFrameRef.current = 0
+   760→    }
+   761→    if (streamRef.current) {
+   762→      streamRef.current.getTracks().forEach((track) => track.stop())
+   763→      streamRef.current = null
+   764→    }
+   765→    // Don't access videoRef.current here — the <video> may be unmounted
+   766→    // when cameraActive becomes false. Cleanup useEffect handles it.
+   767→    maskCanvasRef.current = null
+   768→    personCanvasRef.current = null
+   769→    maskFailCountRef.current = 0
+   770→    segmentationMaskFailedRef.current = false
+   771→    setSegmentationMaskFailed(false)
+   772→    setCameraActive(false)
+   773→    setSelectedBg('none')
+   774→  }, [])
+   775→
+   776→  // ── Cleanup on unmount ──
+   777→  useEffect(() => {
+   778→    return () => {
+   779→      cameraActiveRef.current = false
+   780→      if (streamRef.current) {
+   781→        streamRef.current.getTracks().forEach((track) => track.stop())
+   782→      }
+   783→      if (videoRef.current) {
+   784→        videoRef.current.srcObject = null
+   785→      }
+   786→      if (animFrameRef.current) {
+   787→        cancelAnimationFrame(animFrameRef.current)
+   788→      }
+   789→    }
+   790→  }, [])
+   791→
+   792→  // ── Toggle camera ──
+   793→  const toggleCamera = useCallback(() => {
+   794→    if (cameraActive) {
+   795→      stopCamera()
+   796→    } else {
+   797→      startCamera()
+   798→    }
+   799→  }, [cameraActive, startCamera, stopCamera])
+   800→
+   801→  // ── Handle custom background upload ──
+   802→  const handleCustomBgUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+   803→    const file = e.target.files?.[0]
+   804→    if (!file) return
+   805→
+   806→    if (!file.type.startsWith('image/')) {
+   807→      setError('Please upload an image file (JPG, PNG, etc.)')
+   808→      return
+   809→    }
+   810→
+   811→    if (file.size > 10 * 1024 * 1024) {
+   812→      setError('Image must be less than 10MB')
+   813→      return
+   814→    }
+   815→
+   816→    const reader = new FileReader()
+   817→    reader.onload = (event) => {
+   818→      const dataUrl = event.target?.result as string
+   819→      const newBg: BackgroundOption = {
+   820→        id: `custom-${Date.now()}`,
+   821→        type: 'custom',
+   822→        label: file.name.replace(/\.[^/.]+$/, '').slice(0, 12),
+   823→        value: dataUrl,
+   824→        preview: 'bg-stone-500',
+   825→      }
+   826→      setCustomBackgrounds((prev) => [...prev, newBg])
+   827→      setSelectedBg(newBg.id)
+   828→    }
+   829→    reader.readAsDataURL(file)
+   830→
+   831→    if (fileInputRef.current) {
+   832→      fileInputRef.current.value = ''
+   833→    }
+   834→  }, [])
+   835→
+   836→  // ── Remove custom background ──
+   837→  const removeCustomBg = useCallback(
+   838→    (bgId: string) => {
+   839→      setCustomBackgrounds((prev) => prev.filter((b) => b.id !== bgId))
+   840→      if (selectedBg === bgId) {
+   841→        setSelectedBg('none')
+   842→      }
+   843→    },
+   844→    [selectedBg]
+   845→  )
+   846→
+   847→  // ── Take photo ──
+   848→  const takePhoto = useCallback(() => {
+   849→    const video = videoRef.current
+   850→    if (!video || !cameraActive) return
+   851→
+   852→    setCapturing(true)
+   853→
+   854→    try {
+   855→      // If virtual BG is active, capture from canvas
+   856→      if (isVirtualBgActiveRef.current && canvasRef.current) {
+   857→        const dataUrl = canvasRef.current.toDataURL('image/png')
+   858→        onCapture?.(dataUrl)
+   859→      } else {
+   860→        // Capture from video directly
+   861→        const tempCanvas = document.createElement('canvas')
+   862→        tempCanvas.width = video.videoWidth || DEFAULT_VIDEO_WIDTH
+   863→        tempCanvas.height = video.videoHeight || DEFAULT_VIDEO_HEIGHT
+   864→        const tempCtx = tempCanvas.getContext('2d')
+   865→        if (tempCtx) {
+   866→          tempCtx.translate(tempCanvas.width, 0)
+   867→          tempCtx.scale(-1, 1)
+   868→          tempCtx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height)
+   869→          const dataUrl = tempCanvas.toDataURL('image/png')
+   870→          onCapture?.(dataUrl)
+   871→        }
+   872→      }
+   873→    } catch {
+   874→      // Final fallback - ignore
+   875→    } finally {
+   876→      setTimeout(() => setCapturing(false), 300)
+   877→    }
+   878→  }, [cameraActive, onCapture])
+   879→
+   880→  // ── Render ───────────────────────────────────────────────────────
+   881→  return (
+   882→    <Card className="overflow-hidden border-stone-700 bg-stone-900 text-stone-100">
+   883→      <CardContent className="p-4 md:p-6 space-y-4">
+   884→        {/* ── Camera Preview Area ──────────────────────────────────── */}
+   885→        <div className="relative w-full aspect-video bg-stone-800 rounded-lg overflow-hidden border border-stone-700">
+   886→          {/*
+   887→            ── VIDEO: Always mounted so the ref is always available.
+   888→            Hidden with CSS when camera is off.
+   889→          */}
+   890→          <video
+   891→            ref={videoRef}
+   892→            className="absolute inset-0 w-full h-full object-cover"
+   893→            style={{
+   894→              transform: 'scaleX(-1)',
+   895→              zIndex: !cameraActive ? -1 : isVirtualBgActive ? 0 : 1,
+   896→              opacity: cameraActive ? 1 : 0,
+   897→              pointerEvents: cameraActive ? 'auto' : 'none',
+   898→            }}
+   899→            playsInline
+   900→            muted
+   901→          />
+   902→
+   903→          {/* ── CANVAS: Only visible when virtual BG is active ── */}
+   904→          <canvas
+   905→            ref={canvasRef}
+   906→            className="absolute inset-0 w-full h-full object-cover"
+   907→            style={{
+   908→              zIndex: isVirtualBgActive && cameraActive ? 1 : -1,
+   909→              display: isVirtualBgActive && cameraActive ? 'block' : 'none',
+   910→            }}
+   911→          />
+   912→
+   913→          {error ? (
+   914→            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center z-[2]">
+   915→              <div className="size-14 rounded-full bg-red-500/10 flex items-center justify-center mb-3">
+   916→                <CameraOff className="size-7 text-red-400" />
+   917→              </div>
+   918→              <p className="text-sm font-medium text-red-300">{error}</p>
+   919→              <Button
+   920→                variant="outline"
+   921→                size="sm"
+   922→                className="mt-4 border-stone-600 text-stone-300 hover:bg-stone-700 hover:text-stone-100"
+   923→                onClick={() => {
+   924→                  setError(null)
+   925→                  startCamera()
+   926→                }}
+   927→              >
+   928→                Try Again
+   929→              </Button>
+   930→            </div>
+   931→          ) : !cameraActive ? (
+   932→            <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center z-[2]">
+   933→              <div className="size-16 rounded-full bg-stone-700/50 flex items-center justify-center mb-4">
+   934→                <Camera className="size-8 text-stone-400" />
+   935→              </div>
+   936→              <p className="text-sm text-stone-400 font-medium">Camera is off</p>
+   937→              <p className="text-xs text-stone-500 mt-1">Click the button below to start</p>
+   938→            </div>
+   939→          ) : (
+   940→            <>
+   941→              {/* Status indicators */}
+   942→              <div className="absolute top-3 left-3 flex flex-col gap-1.5 z-10">
+   943→                {modelLoading && (
+   944→                  <div className="flex items-center gap-2 bg-stone-900/80 backdrop-blur-sm rounded-lg px-3 py-1.5">
+   945→                    <Loader2 className="size-3 text-amber-400 animate-spin" />
+   946→                    <span className="text-xs text-amber-300">Loading AI model...</span>
+   947→                  </div>
+   948→                )}
+   949→                {segmentationReady && !modelLoading && !isVirtualBgActive && !segmentationError && (
+   950→                  <div className="flex items-center gap-2 bg-stone-900/80 backdrop-blur-sm rounded-lg px-3 py-1.5">
+   951→                    <div className="size-2.5 rounded-full bg-emerald-400" />
+   952→                    <span className="text-xs text-emerald-300">AI ready — select a background</span>
+   953→                  </div>
+   954→                )}
+   955→                {segmentationReady && !modelLoading && isVirtualBgActive && !segmentationMaskFailed && (
+   956→                  <div className="flex items-center gap-2 bg-stone-900/80 backdrop-blur-sm rounded-lg px-3 py-1.5">
+   957→                    <Sparkles className="size-3 text-emerald-400" />
+   958→                    <span className="text-xs text-emerald-300">AI background active</span>
+   959→                  </div>
+   960→                )}
+   961→                {segmentationError && !modelLoading && (
+   962→                  <div className="flex items-center gap-2 bg-red-900/80 backdrop-blur-sm rounded-lg px-3 py-1.5" title="Person will not be separated from background">
+   963→                    <AlertCircle className="size-3 text-red-300" />
+   964→                    <span className="text-xs text-red-300">AI Failed - BG won't separate person</span>
+   965→                  </div>
+   966→                )}
+   967→                {!modelLoading && !segmentationReady && !segmentationError && isVirtualBgActive && (
+   968→                  <div className="flex items-center gap-2 bg-amber-900/80 backdrop-blur-sm rounded-lg px-3 py-1.5" title="Virtual background selected but AI model not loaded yet">
+   969→                    <AlertCircle className="size-3 text-amber-300" />
+   970→                    <span className="text-xs text-amber-300">Selecting BG without AI</span>
+   971→                  </div>
+   972→                )}
+   973→                {segmentationMaskFailed && !segmentationError && (
+   974→                  <div className="flex items-center gap-2 bg-red-900/80 backdrop-blur-sm rounded-lg px-3 py-1.5" title="AI model loaded but mask extraction is failing — person will not be separated">
+   975→                    <AlertCircle className="size-3 text-red-300" />
+   976→                    <span className="text-xs text-red-300">AI Separation Failed</span>
+   977→                  </div>
+   978→                )}
+   979→              </div>
+   980→
+   981→              {/* Current background indicator */}
+   982→              {isVirtualBgActive && (
+   983→                <div className="absolute top-3 right-3 flex items-center gap-2 bg-stone-900/80 backdrop-blur-sm rounded-lg px-3 py-1.5 z-10">
+   984→                  <Sparkles className="size-3 text-teal-400" />
+   985→                  <span className="text-xs text-teal-300">{currentBg.label}</span>
+   986→                </div>
+   987→              )}
+   988→
+   989→              {/* Capture flash effect */}
+   990→              {capturing && (
+   991→                <div className="absolute inset-0 bg-white/80 animate-pulse pointer-events-none z-20" />
+   992→              )}
+   993→            </>
+   994→          )}
+   995→        </div>
+   996→
+   997→        {/* ── Background Selector ─────────────────────────────────── */}
+   998→        <div className="space-y-2">
+   999→          <div className="flex items-center justify-between">
+  1000→            <div className="flex items-center gap-2 text-xs font-medium text-stone-400 uppercase tracking-wider">
+  1001→              <Palette className="size-3.5" />
+  1002→              <span>Virtual Background</span>
+  1003→            </div>
+  1004→            <Button
+  1005→              variant="ghost"
+  1006→              size="sm"
+  1007→              className="h-7 text-xs gap-1.5 text-stone-400 hover:text-stone-200 hover:bg-stone-800"
+  1008→              onClick={() => fileInputRef.current?.click()}
+  1009→            >
+  1010→              <Upload className="size-3" />
+  1011→              Upload
+  1012→            </Button>
+  1013→            <input
+  1014→              ref={fileInputRef}
+  1015→              type="file"
+  1016→              accept="image/*"
+  1017→              className="hidden"
+  1018→              onChange={handleCustomBgUpload}
+  1019→            />
+  1020→          </div>
+  1021→
+  1022→          {/* Built-in backgrounds grid */}
+  1023→          <div className="grid grid-cols-6 sm:grid-cols-7 md:grid-cols-10 gap-1.5">
+  1024→            {allBackgrounds.map((bg) => {
+  1025→              const isActive = selectedBg === bg.id
+  1026→              const isCustom = bg.type === 'custom'
+  1027→              return (
+  1028→                <div key={bg.id} className="relative group">
+  1029→                  <button
+  1030→                    onClick={() => setSelectedBg(bg.id)}
+  1031→                    className={`
+  1032→                      relative flex flex-col items-center gap-1 rounded-md p-1.5 w-full
+  1033→                      transition-all duration-150 cursor-pointer
+  1034→                      ${
+  1035→                        isActive
+  1036→                          ? 'ring-2 ring-teal-500 ring-offset-1 ring-offset-stone-900 bg-stone-800'
+  1037→                          : 'hover:bg-stone-800/60 bg-transparent'
+  1038→                      }
+  1039→                    `}
+  1040→                    title={bg.label}
+  1041→                    aria-label={`Select ${bg.label} background`}
+  1042→                    aria-pressed={isActive}
+  1043→                  >
+  1044→                    <div
+  1045→                      className={`
+  1046→                        size-8 rounded-md overflow-hidden flex items-center justify-center
+  1047→                        border border-stone-600/50 relative
+  1048→                        ${bg.preview}
+  1049→                      `}
+  1050→                    >
+  1051→                      {bg.type === 'none' && <CameraOff className="size-3.5 text-stone-300" />}
+  1052→                      {bg.type === 'blur' && <Sparkles className="size-3.5 text-stone-200" />}
+  1053→                      {(bg.type === 'image' || bg.type === 'custom') && !isCustom && (
+  1054→                        <ImageIcon className="size-3.5 text-stone-200" />
+  1055→                      )}
+  1056→                      {isCustom && bg.value && (
+  1057→                        <img
+  1058→                          src={bg.value}
+  1059→                          alt=""
+  1060→                          className="absolute inset-0.5 size-7 object-cover rounded"
+  1061→                        />
+  1062→                      )}
+  1063→                    </div>
+  1064→                    <span className="text-[9px] leading-tight text-stone-500 group-hover:text-stone-300 truncate w-full text-center">
+  1065→                      {bg.label}
+  1066→                    </span>
+  1067→                  </button>
+  1068→                  {isCustom && (
+  1069→                    <button
+  1070→                      onClick={(e) => {
+  1071→                        e.stopPropagation()
+  1072→                        removeCustomBg(bg.id)
+  1073→                      }}
+  1074→                      className="absolute -top-1 -right-1 size-4 rounded-full bg-red-600 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+  1075→                      aria-label={`Remove ${bg.label}`}
+  1076→                    >
+  1077→                      <X className="size-2.5" />
+  1078→                    </button>
+  1079→                  )}
+  1080→                </div>
+  1081→              )
+  1082→            })}
+  1083→          </div>
+  1084→        </div>
+  1085→
+  1086→        {/* ── Controls ────────────────────────────────────────────── */}
+  1087→        <div className="flex items-center justify-between gap-3 pt-2 border-t border-stone-700/50">
+  1088→          <div className="flex items-center gap-2">
+  1089→            <Button
+  1090→              variant={cameraActive ? 'destructive' : 'default'}
+  1091→              size="sm"
+  1092→              onClick={toggleCamera}
+  1093→              className={`gap-2 ${
+  1094→                cameraActive
+  1095→                  ? 'bg-red-600 hover:bg-red-700 text-white'
+  1096→                  : 'bg-teal-700 hover:bg-teal-800 text-white'
+  1097→              }`}
+  1098→            >
+  1099→              {cameraActive ? (
+  1100→                <>
+  1101→                  <CameraOff className="size-4" />
+  1102→                  Stop Camera
+  1103→                </>
+  1104→              ) : (
+  1105→                <>
+  1106→                  <Camera className="size-4" />
+  1107→                  Start Camera
+  1108→                </>
+  1109→              )}
+  1110→            </Button>
+  1111→          </div>
+  1112→
+  1113→          <Button
+  1114→            size="sm"
+  1115→            onClick={takePhoto}
+  1116→            disabled={!cameraActive || capturing}
+  1117→            className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-40"
+  1118→          >
+  1119→            <Aperture className="size-4" />
+  1120→            {capturing ? 'Capturing...' : 'Take Photo'}
+  1121→          </Button>
+  1122→        </div>
+  1123→      </CardContent>
+  1124→    </Card>
+  1125→  )
+  1126→}
+  1127→
