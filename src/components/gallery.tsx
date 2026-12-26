@@ -1,17 +1,20 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSession } from 'next-auth/react'
 import { toast } from 'sonner'
 import { format, formatDistanceToNow } from 'date-fns'
 import {
   ImageIcon,
+  ImagePlus,
   Heart,
   Upload,
   Globe,
   Lock,
   Filter,
+  Link2,
+  Loader2,
   X,
   Eye,
 } from 'lucide-react'
@@ -72,6 +75,35 @@ interface SessionOption {
   eventId: string
 }
 
+const MAX_IMAGE_EDGE = 1600
+
+/**
+ * Downscale an image dataUrl so its longest edge is at most `maxEdge` px,
+ * keeping payloads reasonable for the POST /api/gallery photoDataUrl upload.
+ */
+function downscaleImage(dataUrl: string, outputMime: string, maxEdge = MAX_IMAGE_EDGE): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => {
+      const scale = Math.min(1, maxEdge / Math.max(img.width, img.height))
+      const width = Math.max(1, Math.round(img.width * scale))
+      const height = Math.max(1, Math.round(img.height * scale))
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        reject(new Error('Canvas is not supported in this browser.'))
+        return
+      }
+      ctx.drawImage(img, 0, 0, width, height)
+      resolve(canvas.toDataURL(outputMime, 0.85))
+    }
+    img.onerror = () => reject(new Error('Could not read the selected image file.'))
+    img.src = dataUrl
+  })
+}
+
 export default function GalleryPage() {
   const queryClient = useQueryClient()
   const { data: session } = useSession()
@@ -93,6 +125,14 @@ export default function GalleryPage() {
   const [formCaption, setFormCaption] = useState('')
   const [formIsPublic, setFormIsPublic] = useState(true)
   const [formIsFavorite, setFormIsFavorite] = useState(false)
+
+  // File upload state
+  const [uploadMode, setUploadMode] = useState<'file' | 'url'>('file')
+  const [formPhotoDataUrl, setFormPhotoDataUrl] = useState('')
+  const [formFileName, setFormFileName] = useState('')
+  const [isProcessingFile, setIsProcessingFile] = useState(false)
+  const [isDragging, setIsDragging] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   // Fetch gallery
   const { data: galleryData, isLoading, isError, refetch: refetchGallery } = useQuery({
@@ -172,7 +212,8 @@ export default function GalleryPage() {
     mutationFn: async (data: {
       eventId: string
       sessionId?: string
-      photoUrl: string
+      photoUrl?: string
+      photoDataUrl?: string
       thumbnailUrl?: string
       caption?: string
       isPublic: boolean
@@ -225,22 +266,79 @@ export default function GalleryPage() {
     setFormCaption('')
     setFormIsPublic(true)
     setFormIsFavorite(false)
+    setFormPhotoDataUrl('')
+    setFormFileName('')
+    setIsProcessingFile(false)
+    setIsDragging(false)
+    setUploadMode('file')
+  }
+
+  function handleFileSelected(file: File | null | undefined) {
+    if (!file) return
+    if (!file.type.startsWith('image/')) {
+      toast.error('Unsupported file', { description: 'Please choose an image file (JPG, PNG, GIF or WebP).' })
+      return
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      toast.error('File too large', { description: 'Please choose an image smaller than 20 MB.' })
+      return
+    }
+    setIsProcessingFile(true)
+    const reader = new FileReader()
+    reader.onload = async () => {
+      try {
+        const rawDataUrl = reader.result as string
+        // Preserve transparency for PNG/GIF sources; JPEG is much smaller for photos.
+        const outputMime = file.type === 'image/png' || file.type === 'image/gif' ? 'image/png' : 'image/jpeg'
+        const processed = await downscaleImage(rawDataUrl, outputMime)
+        setFormPhotoDataUrl(processed)
+        setFormFileName(file.name)
+      } catch (err) {
+        toast.error('Error', { description: err instanceof Error ? err.message : 'Failed to process image.' })
+      } finally {
+        setIsProcessingFile(false)
+      }
+    }
+    reader.onerror = () => {
+      setIsProcessingFile(false)
+      toast.error('Error', { description: 'Failed to read the selected file.' })
+    }
+    reader.readAsDataURL(file)
   }
 
   function handleUpload() {
-    if (!formEventId || !formPhotoUrl.trim()) {
-      toast.error('Validation Error', { description: 'Event and Photo URL are required.' })
+    if (!formEventId) {
+      toast.error('Validation Error', { description: 'Event is required — photos are grouped by event.' })
       return
     }
-    uploadMutation.mutate({
-      eventId: formEventId,
-      sessionId: formSessionId || undefined,
-      photoUrl: formPhotoUrl.trim(),
-      thumbnailUrl: formPhotoUrl.trim(),
-      caption: formCaption.trim() || undefined,
-      isPublic: formIsPublic,
-      isFavorite: formIsFavorite,
-    })
+    if (uploadMode === 'file' && !formPhotoDataUrl) {
+      toast.error('Validation Error', { description: 'Please choose a photo file to upload.' })
+      return
+    }
+    if (uploadMode === 'url' && !formPhotoUrl.trim()) {
+      toast.error('Validation Error', { description: 'Photo URL is required.' })
+      return
+    }
+    uploadMutation.mutate(
+      uploadMode === 'file'
+        ? {
+            eventId: formEventId,
+            sessionId: formSessionId || undefined,
+            photoDataUrl: formPhotoDataUrl,
+            caption: formCaption.trim() || undefined,
+            isPublic: formIsPublic,
+            isFavorite: formIsFavorite,
+          }
+        : {
+            eventId: formEventId,
+            sessionId: formSessionId || undefined,
+            photoUrl: formPhotoUrl.trim(),
+            thumbnailUrl: formPhotoUrl.trim(),
+            caption: formCaption.trim() || undefined,
+            isPublic: formIsPublic,
+            isFavorite: formIsFavorite,
+          }
+    )
   }
 
   function openDetail(photo: GalleryItem) {
@@ -329,12 +427,20 @@ export default function GalleryPage() {
         </Card>
       ) : photos.length === 0 ? (
         <Card>
-          <CardContent className="flex flex-col items-center justify-center py-12">
+          <CardContent className="flex flex-col items-center justify-center py-12 px-6 text-center">
             <ImageIcon className="size-12 text-emerald-400/60 mb-4" />
             <h3 className="text-lg font-medium">No photos found</h3>
-            <p className="text-sm text-muted-foreground mt-1">
-              Upload a photo or adjust your filters to see results.
+            <p className="text-sm text-muted-foreground mt-1 max-w-md">
+              Photostrips are archived here automatically when a session is finished. You can also add
+              photos manually using the button below, or adjust your filters to see more results.
             </p>
+            <Button
+              onClick={() => setUploadOpen(true)}
+              className="mt-4 gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+            >
+              <Upload className="size-4" />
+              Upload Photo
+            </Button>
           </CardContent>
         </Card>
       ) : (
@@ -441,20 +547,30 @@ export default function GalleryPage() {
             <div className="grid gap-4 py-4 px-1">
               <div className="grid gap-2">
                 <Label htmlFor="upload-event">Event *</Label>
-                <Select value={formEventId} onValueChange={(val) => { setFormEventId(val); setFormSessionId('') }}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select an event" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {events.map((e) => (
-                      <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                {events.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-muted-foreground/30 bg-muted/40 p-3 text-xs text-muted-foreground">
+                    No events found yet. Create an event first — photos are grouped by event, so at
+                    least one event is needed before uploading.
+                  </div>
+                ) : (
+                  <>
+                    <Select value={formEventId} onValueChange={(val) => { setFormEventId(val); setFormSessionId('') }}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select an event" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {events.map((e) => (
+                          <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">Event is required — photos are grouped by event.</p>
+                  </>
+                )}
               </div>
 
               <div className="grid gap-2">
-                <Label htmlFor="upload-session">Session</Label>
+                <Label htmlFor="upload-session">Session (optional)</Label>
                 <Select value={formSessionId} onValueChange={setFormSessionId} disabled={!formEventId}>
                   <SelectTrigger>
                     <SelectValue placeholder={formEventId ? 'Select a session' : 'Select an event first'} />
@@ -468,14 +584,103 @@ export default function GalleryPage() {
               </div>
 
               <div className="grid gap-2">
-                <Label htmlFor="upload-url">Photo URL *</Label>
-                <Input
-                  id="upload-url"
-                  placeholder="https://example.com/photo.jpg"
-                  value={formPhotoUrl}
-                  onChange={(e) => setFormPhotoUrl(e.target.value)}
-                />
+                <Label>Photo source *</Label>
+                <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setUploadMode('file')}
+                    className={`gap-1.5 ${uploadMode === 'file' ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}
+                  >
+                    <ImagePlus className="size-4" />
+                    Upload file
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setUploadMode('url')}
+                    className={`gap-1.5 ${uploadMode === 'url' ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}
+                  >
+                    <Link2 className="size-4" />
+                    Paste URL
+                  </Button>
+                </div>
               </div>
+
+              {uploadMode === 'file' ? (
+                <div className="grid gap-2">
+                  <Label htmlFor="upload-file">Photo file *</Label>
+                  <input
+                    ref={fileInputRef}
+                    id="upload-file"
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleFileSelected(e.target.files?.[0])
+                      e.target.value = ''
+                    }}
+                  />
+                  {formPhotoDataUrl ? (
+                    <div className="relative overflow-hidden rounded-lg border">
+                      <img
+                        src={formPhotoDataUrl}
+                        alt="Selected photo preview"
+                        className="max-h-48 w-full bg-muted object-contain"
+                      />
+                      <Button
+                        variant="destructive"
+                        size="icon"
+                        className="absolute top-2 right-2 size-8"
+                        onClick={() => { setFormPhotoDataUrl(''); setFormFileName('') }}
+                        aria-label="Remove selected photo"
+                      >
+                        <X className="size-4" />
+                      </Button>
+                      <p className="truncate bg-background p-2 text-xs text-muted-foreground">{formFileName}</p>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      onDragOver={(e) => { e.preventDefault(); setIsDragging(true) }}
+                      onDragLeave={(e) => { e.preventDefault(); setIsDragging(false) }}
+                      onDrop={(e) => {
+                        e.preventDefault()
+                        setIsDragging(false)
+                        handleFileSelected(e.dataTransfer.files?.[0])
+                      }}
+                      className={`flex min-h-[120px] flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-6 text-center transition-colors hover:bg-muted/50 ${
+                        isDragging ? 'border-emerald-500 bg-emerald-500/5' : 'border-muted-foreground/25'
+                      }`}
+                    >
+                      {isProcessingFile ? (
+                        <Loader2 className="size-6 animate-spin text-emerald-600" />
+                      ) : (
+                        <ImagePlus className="size-6 text-emerald-600" />
+                      )}
+                      <span className="text-sm font-medium">
+                        {isProcessingFile ? 'Processing image…' : 'Click to choose an image, or drag and drop here'}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        JPG, PNG, GIF or WebP — automatically resized to max 1600px
+                      </span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid gap-2">
+                  <Label htmlFor="upload-url">Photo URL *</Label>
+                  <Input
+                    id="upload-url"
+                    placeholder="https://example.com/photo.jpg"
+                    value={formPhotoUrl}
+                    onChange={(e) => setFormPhotoUrl(e.target.value)}
+                  />
+                </div>
+              )}
 
               <div className="grid gap-2">
                 <Label htmlFor="upload-caption">Caption</Label>
@@ -510,7 +715,16 @@ export default function GalleryPage() {
             <Button variant="outline" onClick={() => { resetForm(); setUploadOpen(false) }}>
               Cancel
             </Button>
-            <Button onClick={handleUpload} disabled={uploadMutation.isPending} className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white">
+            <Button
+              onClick={handleUpload}
+              disabled={
+                uploadMutation.isPending ||
+                isProcessingFile ||
+                !formEventId ||
+                (uploadMode === 'file' ? !formPhotoDataUrl : !formPhotoUrl.trim())
+              }
+              className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+            >
               {uploadMutation.isPending ? 'Uploading...' : 'Upload'}
             </Button>
           </DialogFooter>
