@@ -104,6 +104,59 @@ function downscaleImage(dataUrl: string, outputMime: string, maxEdge = MAX_IMAGE
   })
 }
 
+/**
+ * Tile image with graceful fallbacks: try thumbnailUrl first, then photoUrl,
+ * and finally render a proper placeholder instead of a broken/blank tile.
+ */
+function PhotoImage({
+  thumbnailUrl,
+  photoUrl,
+  caption,
+  className,
+  altLabel,
+}: {
+  thumbnailUrl: string | null
+  photoUrl: string
+  caption: string | null
+  className?: string
+  altLabel?: string
+}) {
+  const candidates: string[] = [thumbnailUrl, photoUrl].filter(
+    (s): s is string => typeof s === 'string' && s.trim() !== ''
+  )
+  const [candidateIndex, setCandidateIndex] = useState(0)
+  const [failed, setFailed] = useState(false)
+
+  if (failed || candidates.length === 0) {
+    return (
+      <div
+        role="img"
+        aria-label={caption || altLabel || 'Image unavailable'}
+        className={`flex h-full w-full flex-col items-center justify-center gap-2 bg-muted text-muted-foreground ${className || ''}`}
+      >
+        <ImageIcon className="size-8 opacity-50" aria-hidden="true" />
+        <span className="text-xs">Image unavailable</span>
+      </div>
+    )
+  }
+
+  return (
+    <img
+      src={candidates[candidateIndex]}
+      alt={caption || altLabel || 'Gallery photo'}
+      className={className}
+      loading="lazy"
+      onError={() => {
+        if (candidateIndex < candidates.length - 1) {
+          setCandidateIndex((i) => i + 1)
+        } else {
+          setFailed(true)
+        }
+      }}
+    />
+  )
+}
+
 export default function GalleryPage() {
   const queryClient = useQueryClient()
   const { data: session } = useSession()
@@ -135,10 +188,16 @@ export default function GalleryPage() {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   // Fetch gallery
-  const { data: galleryData, isLoading, isError, refetch: refetchGallery } = useQuery({
+  const {
+    data: galleryData,
+    isLoading,
+    isError,
+    error: galleryError,
+    refetch: refetchGallery,
+  } = useQuery({
     queryKey: ['gallery', page, eventId, sessionId, currentRole, currentOrgId],
     queryFn: async () => {
-      const params = new URLSearchParams({ page: String(page), limit: '20' })
+      const params = new URLSearchParams({ page: String(page), limit: '20', includePrivate: 'true' })
       if (eventId && eventId !== 'all') params.set('eventId', eventId)
       if (sessionId && sessionId !== 'all') params.set('sessionId', sessionId)
       if (currentRole) params.set('userRole', currentRole)
@@ -417,14 +476,30 @@ export default function GalleryPage() {
           ))}
         </div>
       ) : isError ? (
-        <Card className="border-destructive/50">
-          <CardContent className="p-6 flex flex-col items-center gap-3">
-            <p className="text-sm text-destructive">Failed to load gallery.</p>
-            <Button variant="outline" size="sm" onClick={() => refetchGallery()}>
-              Retry
-            </Button>
-          </CardContent>
-        </Card>
+        <div
+          role="alert"
+          className="flex flex-col items-start justify-between gap-3 rounded-lg border border-destructive/50 bg-destructive/10 px-4 py-3 sm:flex-row sm:items-center"
+        >
+          <div className="flex items-center gap-2">
+            <X className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-medium text-destructive">Failed to load the gallery.</p>
+              <p className="text-xs text-destructive/80">
+                {galleryError instanceof Error
+                  ? galleryError.message
+                  : 'An unexpected error occurred while fetching photos.'}
+              </p>
+            </div>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => refetchGallery()}
+            className="shrink-0"
+          >
+            Retry
+          </Button>
+        </div>
       ) : photos.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-12 px-6 text-center">
@@ -452,14 +527,11 @@ export default function GalleryPage() {
               onClick={() => openDetail(photo)}
             >
               <div className="relative aspect-[4/3] bg-muted overflow-hidden">
-                <img
-                  src={photo.thumbnailUrl || photo.photoUrl}
-                  alt={photo.caption || 'Gallery photo'}
+                <PhotoImage
+                  thumbnailUrl={photo.thumbnailUrl}
+                  photoUrl={photo.photoUrl}
+                  caption={photo.caption}
                   className="object-cover w-full h-full group-hover:scale-105 transition-transform duration-300"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).src = ''
-                    ;(e.target as HTMLImageElement).alt = 'Image unavailable'
-                  }}
                 />
                 {/* Overlay on hover */}
                 <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors" />
@@ -747,14 +819,12 @@ export default function GalleryPage() {
               </DialogHeader>
               <div className="space-y-4">
                 <div className="relative aspect-[4/3] bg-muted rounded-lg overflow-hidden">
-                  <img
-                    src={selectedPhoto.photoUrl}
-                    alt={selectedPhoto.caption || 'Gallery photo'}
+                  <PhotoImage
+                    thumbnailUrl={selectedPhoto.thumbnailUrl}
+                    photoUrl={selectedPhoto.photoUrl}
+                    caption={selectedPhoto.caption}
+                    altLabel="Gallery photo"
                     className="object-contain w-full h-full"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).src = ''
-                      ;(e.target as HTMLImageElement).alt = 'Image unavailable'
-                    }}
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3 text-sm">

@@ -30,6 +30,8 @@ function parseDataUrl(dataUrl: string): { buffer: Buffer; mimeType: string; exte
   return { buffer, mimeType, extension };
 }
 
+const VALID_MEDIA_SIZES = ['2x6', '4x6-single', '4x6-double', 'a6'] as const;
+
 export async function POST(request: NextRequest) {
   try {
     const ctx = await getAuthContext();
@@ -38,11 +40,14 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { photoDataUrl, templateName, copies, sessionId } = body as {
+    const { photoDataUrl, templateName, templateId, copies, sessionId, eventId, mediaSize } = body as {
       photoDataUrl: string;
       templateName?: string;
+      templateId?: string;
       copies?: number;
       sessionId?: string;
+      eventId?: string;
+      mediaSize?: string;
     };
 
     // Validate required fields
@@ -64,9 +69,9 @@ export async function POST(request: NextRequest) {
     }
 
     // Upload the photo to Supabase Storage (no local filesystem writes)
-    const printJobId = randomUUID();
+    const uploadId = randomUUID();
     const timestamp = Date.now();
-    const fileName = `${timestamp}-${printJobId.slice(0, 8)}.${photoExtension}`;
+    const fileName = `${timestamp}-${uploadId.slice(0, 8)}.${photoExtension}`;
     let photoUrl: string;
 
     try {
@@ -86,7 +91,33 @@ export async function POST(request: NextRequest) {
       photoUrl = photoDataUrl;
     }
 
-    const numCopies = typeof copies === 'number' && copies > 0 ? copies : 1;
+    const numCopies = typeof copies === 'number' && copies > 0 ? Math.floor(copies) : 1;
+    const finalMediaSize =
+      typeof mediaSize === 'string' && (VALID_MEDIA_SIZES as readonly string[]).includes(mediaSize)
+        ? mediaSize
+        : '2x6';
+
+    // Persist the print job so its status can be tracked and retried later
+    let printJobRow;
+    try {
+      printJobRow = await db.printJob.create({
+        data: {
+          eventId: eventId?.trim() || null,
+          sessionId: sessionId?.trim() || null,
+          templateId: templateId?.trim() || templateName?.trim() || null,
+          photoUrl,
+          mediaSize: finalMediaSize,
+          copies: numCopies,
+          status: 'PENDING',
+        },
+      });
+    } catch (dbErr: any) {
+      console.error('[Print API] Failed to create PrintJob record:', dbErr?.message);
+      return errorResponse(
+        'Photo received but the print job could not be recorded. Please try again.',
+        500
+      );
+    }
 
     // Log the print job — store as audit log
     try {
@@ -95,7 +126,7 @@ export async function POST(request: NextRequest) {
           action: 'PRINT_JOB_CREATED',
           entityType: 'Photo',
           details: JSON.stringify({
-            printJobId,
+            printJobId: printJobRow.id,
             photoUrl,
             templateName: templateName || null,
             copies: numCopies,
@@ -111,12 +142,14 @@ export async function POST(request: NextRequest) {
 
     return successResponse({
       success: true,
-      printJobId,
+      printJobId: printJobRow.id,
+      status: printJobRow.status,
+      mediaSize: printJobRow.mediaSize,
       photoUrl,
       dataUrl: photoDataUrl,
       copies: numCopies,
       templateName: templateName || null,
-      note: 'Photo saved. Use window.print() on the frontend with the returned dataUrl to print.',
+      note: 'Photo saved. Use window.print() on the frontend with the returned dataUrl to print. Report status via PATCH /api/print/{printJobId}.',
     }, 200);
   } catch (err: any) {
     return errorResponse(err.message || 'Internal server error', 500);

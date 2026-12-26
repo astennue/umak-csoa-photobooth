@@ -63,23 +63,32 @@ async function uploadDataUrlToStorage(dataUrl: string): Promise<{ url: string; s
 export async function GET(request: NextRequest) {
   try {
     const ctx = await getAuthContext();
-    if (!ctx.userId) {
-      return errorResponse('Unauthorized', 401);
-    }
 
     const { page, limit, skip } = paginateRequest(request);
     const searchParams = getSearchParams(request);
     const eventId = searchParams.get('eventId') || '';
     const sessionId = searchParams.get('sessionId') || '';
 
+    // includePrivate=true only takes effect for authenticated staff (any logged-in user).
+    // Unauthenticated requests always see public photos only.
+    const includePrivate =
+      searchParams.get('includePrivate') === 'true' && !!ctx.userId;
+
     const where: any = {};
     if (eventId) where.eventId = eventId;
     if (sessionId) where.sessionId = sessionId;
 
+    // Visibility: only authenticated staff with includePrivate=true can see private photos
+    if (!includePrivate) {
+      where.isPublic = true;
+    }
+
     // RBAC: ORG_ADMIN and FACILITATOR can only see gallery for their org's events
-    const orgScope = getOrgScope(ctx);
-    if (orgScope) {
-      where.event = { organizationId: orgScope };
+    if (ctx.userId) {
+      const orgScope = getOrgScope(ctx);
+      if (orgScope) {
+        where.event = { organizationId: orgScope };
+      }
     }
 
     const [items, total] = await Promise.all([
@@ -131,7 +140,7 @@ export async function POST(request: NextRequest) {
     };
 
     if (!eventId || typeof eventId !== 'string' || eventId.trim() === '') {
-      return errorResponse('Event ID is required', 400);
+      return errorResponse('Validation failed: Event ID is required — photos are grouped by event.', 400);
     }
 
     // Either photoUrl or photoDataUrl must be provided
@@ -139,12 +148,15 @@ export async function POST(request: NextRequest) {
       (!photoUrl || typeof photoUrl !== 'string' || photoUrl.trim() === '') &&
       (!photoDataUrl || typeof photoDataUrl !== 'string')
     ) {
-      return errorResponse('Either photoUrl or photoDataUrl is required', 400);
+      return errorResponse(
+        'Validation failed: provide either a photoUrl (a hosted image URL) or photoDataUrl (a base64 data URL of the image).',
+        400
+      );
     }
 
     const event = await db.event.findUnique({ where: { id: eventId } });
     if (!event) {
-      return errorResponse('Event not found', 400);
+      return errorResponse('Validation failed: the specified event does not exist.', 400);
     }
 
     // RBAC: ORG_ADMIN and FACILITATOR can only upload to their org's events
@@ -155,24 +167,33 @@ export async function POST(request: NextRequest) {
     if (sessionId) {
       const session = await db.session.findUnique({ where: { id: sessionId } });
       if (!session) {
-        return errorResponse('Session not found', 400);
+        return errorResponse('Validation failed: the specified session does not exist.', 400);
       }
     }
 
     // Determine the final photo URL
     let finalPhotoUrl: string;
     if (photoDataUrl && typeof photoDataUrl === 'string' && photoDataUrl.startsWith('data:')) {
-      // Upload base64 dataUrl to Supabase Storage and use the public URL
+      // Upload base64 dataUrl to Supabase Storage and use the public URL.
+      // If Supabase is simply not configured, uploadDataUrlToStorage falls back to
+      // returning the dataUrl itself so the upload still succeeds.
       try {
         const uploadResult = await uploadDataUrlToStorage(photoDataUrl);
         finalPhotoUrl = uploadResult.url;
       } catch (uploadErr: any) {
-        return errorResponse(uploadErr.message || 'Failed to upload photo from dataUrl', 400);
+        return errorResponse(
+          uploadErr.message ||
+            'Photo storage is currently unavailable: the image could not be uploaded to Supabase Storage. Check the storage configuration and try again.',
+          502
+        );
       }
     } else if (photoUrl && photoUrl.trim() !== '') {
       finalPhotoUrl = photoUrl.trim();
     } else {
-      return errorResponse('Either photoUrl or photoDataUrl is required', 400);
+      return errorResponse(
+        'Validation failed: provide either a photoUrl (a hosted image URL) or photoDataUrl (a base64 data URL of the image).',
+        400
+      );
     }
 
     const gallery = await db.gallery.create({
