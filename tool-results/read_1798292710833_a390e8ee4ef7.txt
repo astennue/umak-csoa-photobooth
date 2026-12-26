@@ -1,0 +1,764 @@
+  1656→                  </div>
+  1657→                )}
+  1658→                {/* Template indicator & info bar */}
+  1659→                {selectedTemplate && (
+  1660→                  <div className="flex items-center gap-1.5 rounded-full bg-emerald-700/80 px-3 py-1">
+  1661→                    <LayoutTemplate className="size-3 text-white" />
+  1662→                    <span className="text-xs font-medium text-white">{selectedTemplate.name}</span>
+  1663→                    {selectedTemplate.layout && (
+  1664→                      <span className="text-[10px] font-semibold text-emerald-200 bg-emerald-900/60 rounded px-1">
+  1665→                        {selectedTemplate.layout}
+  1666→                      </span>
+  1667→                    )}
+  1668→                    <span className="text-[10px] font-medium text-emerald-200">
+  1669→                      {selectedTemplate.captureMode === 'auto' ? 'Auto' : 'Manual'}
+  1670→                    </span>
+  1671→                    <span className="text-xs text-emerald-200">
+  1672→                      {templatePhotos.length}/{templatePlaceholders.length}
+  1673→                    </span>
+  1674→                  </div>
+  1675→                )}
+  1676→                {/* Active session indicator */}
+  1677→                {activeSession && (
+  1678→                  <div className="flex items-center gap-1.5 rounded-full bg-teal-700/80 px-3 py-1">
+  1679→                    <span className="text-xs font-medium text-white">{activeSession.guestName}</span>
+  1680→                    {activeSession.guestEmail && (
+  1681→                      <span className="text-[10px] text-teal-200 truncate max-w-[120px]">{activeSession.guestEmail}</span>
+  1682→                    )}
+  1683→                  </div>
+  1684→                )}
+  1685→                {/* Choose Template button */}
+  1686→                <Button
+  1687→                  variant="ghost"
+  1688→                  size="icon"
+  1689→                  className="text-white/80 hover:text-white hover:bg-white/20 h-9 w-9 rounded-full"
+  1690→                  onClick={() => setShowTemplateModal(true)}
+  1691→                  title="Choose Template"
+  1692→                >
+  1693→                  <LayoutTemplate className="size-4" />
+  1694→                </Button>
+  1695→              </div>
+  1696→
+  1697→              {/* Top-right controls */}
+  1698→              <div className="flex items-center gap-2">
+  1699→                <Button
+  1700→                  variant="ghost"
+  1701→                  size="icon"
+  1702→                  className="text-white/80 hover:text-white hover:bg-white/20 h-9 w-9 rounded-full"
+  1703→                  onClick={() => setMirrorVideo(!mirrorVideo)}
+  1704→                  title={mirrorVideo ? 'Unmirror' : 'Mirror'}
+  1705→                >
+  1706→                  <RotateCcw className="size-4" />
+  1707→                </Button>
+  1708→                <Button
+  1709→                  variant="ghost"
+  1710→                  size="icon"
+  1711→                  className="text-white/80 hover:text-white hover:bg-white/20 h-9 w-9 rounded-full"
+  1712→                  onClick={toggleFullscreen}
+  1713→                >
+  1714→                  {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+  1715→                </Button>
+  1716→                <Button
+  1717→                  variant="ghost"
+  1718→                  size="icon"
+  1719→                  className="text-white/80 hover:text-red-400 hover:bg-white/20 h-9 w-9 rounded-full"
+  1720→                  onClick={stopCamera}
+  1721→                >
+  1722→                  <CameraOff className="size-4" />
+  1723→                </Button>
+  1724→              </div>
+  1725→            </div>
+  1726→
+  1727→            {/* Bottom strip — Background + Template selector + Controls */}
+  1728→            <div className="absolute bottom-0 left-0 right-0 z-10 bg-gradient-to-t from-black/70 via-black/40 to-transparent pt-16 pb-3 px-3">
+  1729→              {/* Capture button area + timer */}
+  1730→              <div className="flex items-center justify-center gap-4 mb-3">
+  1731→                {/* Timer button */}
+  1732→                {!autoCapturing && (
+  1733→                  <Button
+  1734→                    variant="ghost"
+  1735→                    size="icon"
+  1736→                    className="text-white/80 hover:text-white hover:bg-white/20 h-10 w-10 rounded-full"
+  1737→                    onClick={cycleTimer}
+  1738→                    title={`Timer: ${timerMode === 0 ? 'Off' : `${timerMode}s`}`}
+  1739→                  >
+  1740→                    {timerMode === 0 ? <Timer className="size-5" /> : (
+  1741→                      <span className="text-sm font-bold">{timerMode}s</span>
+  1742→                    )}
+  1743→                  </Button>
+  1744→                )}
+  1745→
+  1746→                {/* Capture / Auto-capture button */}
+  1747→                {autoCapturing ? (
+  1748→                  <button
+  1749→                    onClick={cancelAutoCapture}
+  1750→                    className="relative size-20 rounded-full bg-red-600 border-4 border-red-400 hover:border-red-300 transition-all duration-150 active:scale-95 shadow-xl shadow-red-900/40 flex items-center justify-center"
+  1751→                    aria-label="Cancel Auto-Capture"
+  1752→                  >
+  1753→                    <Ban className="size-8 text-white" />
+  1754→                  </button>
+  1755→                ) : isAutoCapture && selectedTemplate && !allSlotsFilled ? (
+  1756→                  <button
+  1757→                    onClick={startCapture}
+  1758→                    disabled={countdown !== null || capturing}
+  1759→                    className="relative size-20 rounded-full bg-emerald-600 border-4 border-emerald-400 hover:border-emerald-300 transition-all duration-150 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shadow-xl shadow-emerald-900/40 flex items-center justify-center gap-1"
+  1760→                    aria-label="Start Shoot"
+  1761→                  >
+  1762→                    <Play className="size-8 text-white" />
+  1763→                  </button>
+  1764→                ) : selectedTemplate && allSlotsFilled ? (
+  1765→                  <button
+  1766→                    onClick={generateComposite}
+  1767→                    disabled={countdown !== null || capturing}
+  1768→                    className="relative size-20 rounded-full bg-emerald-600 border-4 border-emerald-400 hover:border-emerald-300 transition-all duration-150 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shadow-xl shadow-emerald-900/40 flex items-center justify-center"
+  1769→                    aria-label="Generate Composite"
+  1770→                  >
+  1771→                    <LayoutTemplate className="size-8 text-white" />
+  1772→                  </button>
+  1773→                ) : (
+  1774→                  <button
+  1775→                    onClick={startCapture}
+  1776→                    disabled={countdown !== null || capturing}
+  1777→                    className="relative size-20 rounded-full bg-white border-4 border-white/50 hover:border-white transition-all duration-150 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shadow-xl shadow-white/20"
+  1778→                    aria-label="Take Photo"
+  1779→                  >
+  1780→                    <div className="absolute inset-1 rounded-full bg-white hover:bg-emerald-100 transition-colors" />
+  1781→                  </button>
+  1782→                )}
+  1783→
+  1784→                {/* Gallery button */}
+  1785→                <Button
+  1786→                  variant="ghost"
+  1787→                  size="icon"
+  1788→                  className="text-white/80 hover:text-white hover:bg-white/20 h-10 w-10 rounded-full relative"
+  1789→                  onClick={() => setShowGallery(!showGallery)}
+  1790→                >
+  1791→                  <ImagePlus className="size-5" />
+  1792→                  {capturedPhotos.length > 0 && (
+  1793→                    <span className="absolute -top-1 -right-1 size-5 rounded-full bg-emerald-500 text-white text-[10px] font-bold flex items-center justify-center">
+  1794→                      {capturedPhotos.length}
+  1795→                    </span>
+  1796→                  )}
+  1797→                </Button>
+  1798→              </div>
+  1799→
+  1800→              {/* Guest email input + boomerang button (when template selected) */}
+  1801→              {selectedTemplate && (
+  1802→                <div className="flex items-center gap-2 mb-2 px-1">
+  1803→                  <div className="flex-1 relative">
+  1804→                    <Mail className="absolute left-2 top-1/2 -translate-y-1/2 size-3.5 text-white/40" />
+  1805→                    <Input
+  1806→                      type="email"
+  1807→                      placeholder={activeSession?.guestEmail || "Guest email (optional)"}
+  1808→                      value={guestEmail}
+  1809→                      onChange={(e) => setGuestEmail(e.target.value)}
+  1810→                      className="h-8 text-xs bg-white/10 border-white/20 text-white placeholder:text-white/40 pl-7 pr-2 rounded-lg"
+  1811→                    />
+  1812→                  </div>
+  1813→                  {selectedTemplate.includeGif && allSlotsFilled && !boomerangBlob && (
+  1814→                    <Button
+  1815→                      size="sm"
+  1816→                      onClick={startBoomerangRecording}
+  1817→                      disabled={recordingBoomerang}
+  1818→                      className="h-8 text-xs gap-1 bg-purple-600 hover:bg-purple-700 text-white"
+  1819→                    >
+  1820→                      {recordingBoomerang ? (
+  1821→                        <>
+  1822→                          <Square className="size-3 animate-pulse" />
+  1823→                          <span>Rec...</span>
+  1824→                        </>
+  1825→                      ) : (
+  1826→                        <>
+  1827→                          <Video className="size-3" />
+  1828→                          <span>Boomerang</span>
+  1829→                        </>
+  1830→                      )}
+  1831→                    </Button>
+  1832→                  )}
+  1833→                </div>
+  1834→              )}
+  1835→
+  1836→              {/* Template selector strip */}
+  1837→              <div className="flex items-center gap-2 overflow-x-auto pb-1 mb-2 scrollbar-thin">
+  1838→                <div className="flex items-center gap-1 mr-1">
+  1839→                  <LayoutTemplate className="size-3 text-white/40" />
+  1840→                  <span className="text-[10px] text-white/40 whitespace-nowrap">Templates</span>
+  1841→                </div>
+  1842→                {/* No Template option */}
+  1843→                <button
+  1844→                  onClick={() => selectTemplate(null)}
+  1845→                  className={`shrink-0 flex flex-col items-center gap-1 rounded-xl p-1.5 w-14 transition-all duration-150 cursor-pointer ${
+  1846→                    !selectedTemplate
+  1847→                      ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-black bg-white/20'
+  1848→                      : 'hover:bg-white/10 bg-transparent'
+  1849→                  }`}
+  1850→                >
+  1851→                  <div className="size-8 rounded-lg overflow-hidden flex items-center justify-center border border-white/20 bg-stone-700">
+  1852→                    <X className="size-3 text-white/60" />
+  1853→                  </div>
+  1854→                  <span className="text-[9px] leading-tight text-white/60 truncate w-full text-center">
+  1855→                    None
+  1856→                  </span>
+  1857→                </button>
+  1858→                {/* Template thumbnails */}
+  1859→                {templates.map((tpl) => {
+  1860→                  const isActive = selectedTemplate?.id === tpl.id
+  1861→                  return (
+  1862→                    <button
+  1863→                      key={tpl.id}
+  1864→                      onClick={() => selectTemplate(tpl)}
+  1865→                      className={`shrink-0 flex flex-col items-center gap-1 rounded-xl p-1.5 w-14 transition-all duration-150 cursor-pointer ${
+  1866→                        isActive
+  1867→                          ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-black bg-white/20'
+  1868→                          : 'hover:bg-white/10 bg-transparent'
+  1869→                      }`}
+  1870→                      title={`${tpl.name}${tpl.captureMode === 'auto' ? ' (Auto)' : ''}`}
+  1871→                    >
+  1872→                      <div className="size-8 rounded-lg overflow-hidden flex items-center justify-center border border-white/20 bg-stone-700 relative">
+  1873→                        {tpl.stripImageUrl ? (
+  1874→                          <img
+  1875→                            src={tpl.stripImageUrl}
+  1876→                            alt={tpl.name}
+  1877→                            className="absolute inset-0.5 size-7 object-cover rounded"
+  1878→                          />
+  1879→                        ) : (
+  1880→                          <LayoutTemplate className="size-4 text-white/60" />
+  1881→                        )}
+  1882→                        {tpl.captureMode === 'auto' && (
+  1883→                          <div className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-amber-400 border border-black" />
+  1884→                        )}
+  1885→                      </div>
+  1886→                      <span className="text-[9px] leading-tight text-white/60 truncate w-full text-center">
+  1887→                        {tpl.name}
+  1888→                      </span>
+  1889→                    </button>
+  1890→                  )
+  1891→                })}
+  1892→              </div>
+  1893→
+  1894→              {/* Background strip */}
+  1895→              <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
+  1896→                {allBackgrounds.map((bg) => {
+  1897→                  const isActive = selectedBg === bg.id
+  1898→                  const isCustom = bg.type === 'custom'
+  1899→                  return (
+  1900→                    <div key={bg.id} className="relative group shrink-0">
+  1901→                      <button
+  1902→                        onClick={() => setSelectedBg(bg.id)}
+  1903→                        className={`
+  1904→                          relative flex flex-col items-center gap-1 rounded-xl p-1.5 w-16
+  1905→                          transition-all duration-150 cursor-pointer
+  1906→                          ${isActive
+  1907→                            ? 'ring-2 ring-white ring-offset-2 ring-offset-black bg-white/20'
+  1908→                            : 'hover:bg-white/10 bg-transparent'
+  1909→                          }
+  1910→                        `}
+  1911→                        title={bg.label}
+  1912→                      >
+  1913→                        <div
+  1914→                          className={`
+  1915→                            size-10 rounded-lg overflow-hidden flex items-center justify-center
+  1916→                            border border-white/20 relative
+  1917→                            ${bg.preview}
+  1918→                          `}
+  1919→                        >
+  1920→                          {bg.type === 'none' && <Camera className="size-4 text-white/60" />}
+  1921→                          {bg.type === 'blur' && <Sparkles className="size-4 text-white/80" />}
+  1922→                          {isCustom && bg.value && (
+  1923→                            <img
+  1924→                              src={bg.value}
+  1925→                              alt=""
+  1926→                              className="absolute inset-0.5 size-9 object-cover rounded"
+  1927→                            />
+  1928→                          )}
+  1929→                        </div>
+  1930→                        <span className="text-[10px] leading-tight text-white/60 group-hover:text-white/90 truncate w-full text-center">
+  1931→                          {bg.label}
+  1932→                        </span>
+  1933→                      </button>
+  1934→                      {isCustom && (
+  1935→                        <button
+  1936→                          onClick={(e) => { e.stopPropagation(); removeCustomBg(bg.id) }}
+  1937→                          className="absolute -top-1 -right-1 size-4 rounded-full bg-red-600 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity z-10"
+  1938→                        >
+  1939→                          <X className="size-2.5" />
+  1940→                        </button>
+  1941→                      )}
+  1942→                    </div>
+  1943→                  )
+  1944→                })}
+  1945→                {/* Upload button in strip */}
+  1946→                <button
+  1947→                  onClick={() => fileInputRef.current?.click()}
+  1948→                  className="shrink-0 flex flex-col items-center gap-1 rounded-xl p-1.5 w-16 transition-all duration-150 cursor-pointer hover:bg-white/10"
+  1949→                >
+  1950→                  <div className="size-10 rounded-lg overflow-hidden flex items-center justify-center border-2 border-dashed border-white/30">
+  1951→                    <Upload className="size-4 text-white/50" />
+  1952→                  </div>
+  1953→                  <span className="text-[10px] leading-tight text-white/40 truncate w-full text-center">
+  1954→                    Upload
+  1955→                  </span>
+  1956→                </button>
+  1957→                <input
+  1958→                  ref={fileInputRef}
+  1959→                  type="file"
+  1960→                  accept="image/*"
+  1961→                  className="hidden"
+  1962→                  onChange={handleCustomBgUpload}
+  1963→                />
+  1964→              </div>
+  1965→            </div>
+  1966→          </>
+  1967→        )}
+  1968→      </div>
+  1969→
+  1970→      {/* ── Photo Gallery Panel ── */}
+  1971→      <AnimatePresence>
+  1972→        {showGallery && (
+  1973→          <motion.div
+  1974→            initial={{ height: 0, opacity: 0 }}
+  1975→            animate={{ height: 'auto', opacity: 1 }}
+  1976→            exit={{ height: 0, opacity: 0 }}
+  1977→            transition={{ duration: 0.3 }}
+  1978→            className="overflow-hidden bg-stone-950 border-t border-white/10"
+  1979→          >
+  1980→            <div className="p-4">
+  1981→              <div className="flex items-center justify-between mb-3">
+  1982→                <h3 className="text-sm font-semibold text-white">
+  1983→                  Captured Photos ({capturedPhotos.length})
+  1984→                </h3>
+  1985→                <div className="flex items-center gap-2">
+  1986→                  {capturedPhotos.length > 0 && (
+  1987→                    <Button
+  1988→                      variant="ghost"
+  1989→                      size="sm"
+  1990→                      className="text-red-400 hover:text-red-300 hover:bg-red-500/10 text-xs h-7"
+  1991→                      onClick={() => { setCapturedPhotos([]); setSelectedPhoto(null) }}
+  1992→                    >
+  1993→                      Clear All
+  1994→                    </Button>
+  1995→                  )}
+  1996→                  <Button
+  1997→                    variant="ghost"
+  1998→                    size="sm"
+  1999→                    className="text-white/60 hover:text-white hover:bg-white/10 text-xs h-7"
+  2000→                    onClick={() => setShowGallery(false)}
+  2001→                  >
+  2002→                    Close
+  2003→                  </Button>
+  2004→                </div>
+  2005→              </div>
+  2006→
+  2007→              {capturedPhotos.length === 0 ? (
+  2008→                <p className="text-center text-stone-500 text-sm py-6">
+  2009→                  No photos yet. Capture some!
+  2010→                </p>
+  2011→              ) : (
+  2012→                <div className="flex gap-3 overflow-x-auto pb-2">
+  2013→                  {capturedPhotos.map((photo) => (
+  2014→                    <div
+  2015→                      key={photo.id}
+  2016→                      className={`shrink-0 relative group rounded-lg overflow-hidden cursor-pointer transition-all ${
+  2017→                        selectedPhoto?.id === photo.id
+  2018→                          ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-stone-950'
+  2019→                          : 'ring-1 ring-white/10 hover:ring-white/30'
+  2020→                      }`}
+  2021→                      onClick={() => setSelectedPhoto(selectedPhoto?.id === photo.id ? null : photo)}
+  2022→                    >
+  2023→                      <img
+  2024→                        src={photo.dataUrl}
+  2025→                        alt={`Photo ${new Date(photo.timestamp).toLocaleTimeString()}`}
+  2026→                        className="size-24 object-cover"
+  2027→                      />
+  2028→                      <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1">
+  2029→                        <button
+  2030→                          onClick={(e) => { e.stopPropagation(); downloadPhoto(photo) }}
+  2031→                          className="size-7 rounded-full bg-white/20 flex items-center justify-center text-white hover:bg-white/30"
+  2032→                        >
+  2033→                          <Download className="size-3" />
+  2034→                        </button>
+  2035→                        <button
+  2036→                          onClick={(e) => { e.stopPropagation(); deletePhoto(photo.id) }}
+  2037→                          className="size-7 rounded-full bg-red-500/50 flex items-center justify-center text-white hover:bg-red-500/70"
+  2038→                        >
+  2039→                          <Trash2 className="size-3" />
+  2040→                        </button>
+  2041→                      </div>
+  2042→                    </div>
+  2043→                  ))}
+  2044→                </div>
+  2045→              )}
+  2046→
+  2047→              {selectedPhoto && (
+  2048→                <div className="mt-3 flex items-center gap-3 p-3 rounded-lg bg-white/5">
+  2049→                  <img
+  2050→                    src={selectedPhoto.dataUrl}
+  2051→                    alt="Selected"
+  2052→                    className="size-16 object-cover rounded-lg"
+  2053→                  />
+  2054→                  <div className="flex-1">
+  2055→                    <p className="text-xs text-stone-400">
+  2056→                      {new Date(selectedPhoto.timestamp).toLocaleString()}
+  2057→                    </p>
+  2058→                    <div className="flex gap-2 mt-2">
+  2059→                      <Button
+  2060→                        variant="ghost"
+  2061→                        size="sm"
+  2062→                        className="text-white/60 hover:text-white hover:bg-white/10 text-xs h-7 gap-1"
+  2063→                        onClick={() => downloadPhoto(selectedPhoto)}
+  2064→                      >
+  2065→                        <Download className="size-3" />
+  2066→                        Download
+  2067→                      </Button>
+  2068→                      <Button
+  2069→                        variant="ghost"
+  2070→                        size="sm"
+  2071→                        className="text-red-400 hover:text-red-300 hover:bg-red-500/10 text-xs h-7 gap-1"
+  2072→                        onClick={() => deletePhoto(selectedPhoto.id)}
+  2073→                      >
+  2074→                        <Trash2 className="size-3" />
+  2075→                        Delete
+  2076→                      </Button>
+  2077→                    </div>
+  2078→                  </div>
+  2079→                </div>
+  2080→              )}
+  2081→            </div>
+  2082→          </motion.div>
+  2083→        )}
+  2084→      </AnimatePresence>
+  2085→
+  2086→      {/* ── Composite Result Modal ── */}
+  2087→      <Dialog open={showComposite} onOpenChange={setShowComposite}>
+  2088→        <DialogContent className="bg-stone-950 border-white/10 text-white max-w-lg max-h-[90vh] overflow-y-auto">
+  2089→          <DialogHeader>
+  2090→            <DialogTitle className="text-white">Photo Strip Ready!</DialogTitle>
+  2091→            <DialogDescription className="text-stone-400">
+  2092→              Your photo strip has been generated. Download, print, or email it.
+  2093→            </DialogDescription>
+  2094→          </DialogHeader>
+  2095→
+  2096→          {/* Composite image preview */}
+  2097→          {compositeImage && (
+  2098→            <div className="rounded-lg overflow-hidden border border-white/10 bg-stone-900 flex items-center justify-center p-2">
+  2099→              <img
+  2100→                src={compositeImage}
+  2101→                alt="Photo strip composite"
+  2102→                className="max-w-full max-h-[50vh] w-auto h-auto"
+  2103→              />
+  2104→            </div>
+  2105→          )}
+  2106→
+  2107→          {/* QR digital-copy share */}
+  2108→          {selectedTemplate?.qrCode !== false && (
+  2109→            <div className="mt-2 rounded-lg border border-white/10 bg-stone-900 p-3">
+  2110→              {creatingShare ? (
+  2111→                <div className="flex items-center gap-2 text-xs text-stone-400">
+  2112→                  <Loader2 className="size-3.5 animate-spin" />
+  2113→                  Preparing QR digital copy...
+  2114→                </div>
+  2115→              ) : shareInfo ? (
+  2116→                <div className="flex items-center gap-3">
+  2117→                  <img
+  2118→                    src={shareQrDataUrl ?? ''}
+  2119→                    alt="QR code for digital copy"
+  2120→                    className="size-20 rounded-md bg-white p-1 shrink-0"
+  2121→                  />
+  2122→                  <div className="flex-1 min-w-0">
+  2123→                    <p className="text-xs font-medium text-white flex items-center gap-1.5">
+  2124→                      <QrCode className="size-3.5 text-emerald-400" />
+  2125→                      Scan for digital copy
+  2126→                    </p>
+  2127→                    <p className="text-[11px] text-stone-400 truncate mt-0.5">{shareInfo.shareUrl}</p>
+  2128→                    <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+  2129→                      <Button
+  2130→                        size="sm"
+  2131→                        variant="outline"
+  2132→                        className="h-7 gap-1 text-[11px] border-white/20 text-white hover:bg-white/10"
+  2133→                        onClick={copyShareLink}
+  2134→                      >
+  2135→                        <Copy className="size-3" />
+  2136→                        Copy link
+  2137→                      </Button>
+  2138→                      <span className="text-[10px] text-stone-500">
+  2139→                        {shareInfo.expiresAt
+  2140→                          ? `Valid until ${new Date(shareInfo.expiresAt).toLocaleString(undefined, {
+  2141→                              dateStyle: 'medium',
+  2142→                              timeStyle: 'short',
+  2143→                            })}`
+  2144→                          : 'Link never expires'}
+  2145→                      </span>
+  2146→                    </div>
+  2147→                  </div>
+  2148→                </div>
+  2149→              ) : (
+  2150→                <p className="text-xs text-stone-500">
+  2151→                  QR digital copy unavailable for this strip (offline or storage not configured).
+  2152→                </p>
+  2153→              )}
+  2154→            </div>
+  2155→          )}
+  2156→
+  2157→          {/* Boomerang preview */}
+  2158→          {boomerangUrl && (
+  2159→            <div className="rounded-lg overflow-hidden border border-white/10 bg-stone-900 mt-2">
+  2160→              <video
+  2161→                src={boomerangUrl}
+  2162→                autoPlay
+  2163→                loop
+  2164→                muted
+  2165→                playsInline
+  2166→                className="w-full h-auto max-h-[30vh] object-contain"
+  2167→              />
+  2168→              <p className="text-center text-xs text-stone-400 py-1">Boomerang</p>
+  2169→            </div>
+  2170→          )}
+  2171→
+  2172→          {/* Email input (shown if auto-email needs it) */}
+  2173→          {showEmailInput && (
+  2174→            <div className="flex items-center gap-2 mt-2">
+  2175→              <Input
+  2176→                type="email"
+  2177→                placeholder="Enter email address"
+  2178→                value={guestEmail}
+  2179→                onChange={(e) => setGuestEmail(e.target.value)}
+  2180→                className="h-9 text-sm bg-white/10 border-white/20 text-white placeholder:text-white/40"
+  2181→                onKeyDown={(e) => {
+  2182→                  if (e.key === 'Enter' && guestEmail.trim() && compositeImage) {
+  2183→                    handleEmail(guestEmail.trim(), compositeImage)
+  2184→                  }
+  2185→                }}
+  2186→              />
+  2187→              <Button
+  2188→                size="sm"
+  2189→                onClick={() => {
+  2190→                  if (guestEmail.trim() && compositeImage) {
+  2191→                    handleEmail(guestEmail.trim(), compositeImage)
+  2192→                  }
+  2193→                }}
+  2194→                disabled={!guestEmail.trim() || sendingEmail}
+  2195→                className="h-9 gap-1 bg-emerald-600 hover:bg-emerald-700 text-white shrink-0"
+  2196→              >
+  2197→                <Send className="size-3" />
+  2198→                {sendingEmail ? 'Sending...' : 'Send'}
+  2199→              </Button>
+  2200→            </div>
+  2201→          )}
+  2202→
+  2203→          {/* Action buttons */}
+  2204→          <div className="flex flex-wrap gap-2 mt-2">
+  2205→            <Button
+  2206→              size="sm"
+  2207→              onClick={downloadComposite}
+  2208→              className="gap-1.5 bg-white text-black hover:bg-stone-200"
+  2209→            >
+  2210→              <Download className="size-4" />
+  2211→              Download
+  2212→            </Button>
+  2213→            <Button
+  2214→              size="sm"
+  2215→              onClick={() => handlePrint()}
+  2216→              disabled={printingPhoto}
+  2217→              className="gap-1.5 bg-stone-700 hover:bg-stone-600 text-white"
+  2218→            >
+  2219→              <Printer className="size-4" />
+  2220→              {printingPhoto ? 'Printing...' : 'Print'}
+  2221→            </Button>
+  2222→            <Button
+  2223→              size="sm"
+  2224→              onClick={() => {
+  2225→                if (guestEmail.trim() && compositeImage) {
+  2226→                  handleEmail(guestEmail.trim(), compositeImage)
+  2227→                } else {
+  2228→                  setShowEmailInput(true)
+  2229→                }
+  2230→              }}
+  2231→              disabled={sendingEmail}
+  2232→              className="gap-1.5 bg-stone-700 hover:bg-stone-600 text-white"
+  2233→            >
+  2234→              <Mail className="size-4" />
+  2235→              {sendingEmail ? 'Sending...' : 'Email'}
+  2236→            </Button>
+  2237→            <Button
+  2238→              size="sm"
+  2239→              onClick={retakePhotos}
+  2240→              variant="outline"
+  2241→              className="gap-1.5 border-white/20 text-white hover:bg-white/10"
+  2242→            >
+  2243→              <RefreshCw className="size-4" />
+  2244→              Retake
+  2245→            </Button>
+  2246→          </div>
+  2247→
+  2248→          {/* Template info badges */}
+  2249→          {selectedTemplate && (
+  2250→            <div className="flex flex-wrap gap-1.5 mt-2">
+  2251→              {selectedTemplate.captureMode === 'auto' && (
+  2252→                <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+  2253→                  Auto-Capture
+  2254→                </span>
+  2255→              )}
+  2256→              {selectedTemplate.includeGif && (
+  2257→                <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
+  2258→                  Boomerang
+  2259→                </span>
+  2260→              )}
+  2261→              {selectedTemplate.printAuto && (
+  2262→                <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/30">
+  2263→                  Auto-Print
+  2264→                </span>
+  2265→              )}
+  2266→              {selectedTemplate.emailAuto && (
+  2267→                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+  2268→                  Auto-Email
+  2269→                </span>
+  2270→              )}
+  2271→              {selectedTemplate.qrCode !== false && (
+  2272→                <span className="text-[10px] px-2 py-0.5 rounded-full bg-teal-500/20 text-teal-300 border border-teal-500/30">
+  2273→                  QR Share
+  2274→                </span>
+  2275→              )}
+  2276→            </div>
+  2277→          )}
+  2278→        </DialogContent>
+  2279→      </Dialog>
+  2280→
+  2281→      {/* ── Template Selection Modal ── */}
+  2282→      <Dialog open={showTemplateModal} onOpenChange={setShowTemplateModal}>
+  2283→        <DialogContent className="bg-stone-950 border-white/10 text-white max-w-2xl max-h-[85vh] overflow-hidden flex flex-col">
+  2284→          <DialogHeader>
+  2285→            <DialogTitle className="text-white flex items-center gap-2">
+  2286→              <LayoutTemplate className="size-5" />
+  2287→              Choose Template
+  2288→            </DialogTitle>
+  2289→            <DialogDescription className="text-stone-400">
+  2290→              Select a photo strip template for your session. Each template defines the layout and capture mode.
+  2291→            </DialogDescription>
+  2292→          </DialogHeader>
+  2293→
+  2294→          {/* Template grid */}
+  2295→          <div className="flex-1 min-h-0 overflow-y-auto pr-1 -mr-1" style={{ scrollbarWidth: 'thin', scrollbarColor: 'rgba(255,255,255,0.15) transparent' }}>
+  2296→            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pb-2">
+  2297→              {/* No Template option */}
+  2298→              <button
+  2299→                onClick={() => {
+  2300→                  selectTemplate(null)
+  2301→                  setShowTemplateModal(false)
+  2302→                  toast.info('Template removed')
+  2303→                }}
+  2304→                className={`flex flex-col rounded-xl border-2 p-3 transition-all duration-150 cursor-pointer text-left ${
+  2305→                  !selectedTemplate
+  2306→                    ? 'border-emerald-400 bg-emerald-400/10 shadow-lg shadow-emerald-400/10'
+  2307→                    : 'border-white/10 bg-white/5 hover:bg-white/10 hover:border-white/20'
+  2308→                }`}
+  2309→              >
+  2310→                <div className="aspect-[2/3] w-full rounded-lg overflow-hidden flex items-center justify-center border border-white/10 bg-stone-800 mb-2 relative">
+  2311→                  <X className="size-8 text-white/30" />
+  2312→                  {!selectedTemplate && (
+  2313→                    <div className="absolute top-1.5 right-1.5 size-5 rounded-full bg-emerald-500 flex items-center justify-center">
+  2314→                      <Check className="size-3 text-white" />
+  2315→                    </div>
+  2316→                  )}
+  2317→                </div>
+  2318→                <span className="text-sm font-medium text-white truncate">No Template</span>
+  2319→                <span className="text-[11px] text-stone-400 mt-0.5">Free capture mode</span>
+  2320→              </button>
+  2321→
+  2322→              {/* Template cards */}
+  2323→              {templates.map((tpl) => {
+  2324→                const isActive = selectedTemplate?.id === tpl.id
+  2325→                const phCount = parsePlaceholders(tpl.placeholders).length
+  2326→                return (
+  2327→                  <button
+  2328→                    key={tpl.id}
+  2329→                    onClick={() => {
+  2330→                      selectTemplate(tpl)
+  2331→                      setShowTemplateModal(false)
+  2332→                      toast.success(`Template "${tpl.name}" selected`)
+  2333→                    }}
+  2334→                    className={`flex flex-col rounded-xl border-2 p-3 transition-all duration-150 cursor-pointer text-left ${
+  2335→                      isActive
+  2336→                        ? 'border-emerald-400 bg-emerald-400/10 shadow-lg shadow-emerald-400/10'
+  2337→                        : 'border-white/10 bg-white/5 hover:bg-white/10 hover:border-white/20'
+  2338→                    }`}
+  2339→                  >
+  2340→                    {/* Preview thumbnail */}
+  2341→                    <div className="w-full rounded-lg overflow-hidden border border-white/10 bg-stone-800 mb-2 relative flex items-center justify-center" style={{ aspectRatio: '2/3' }}>
+  2342→                      {tpl.stripImageUrl ? (
+  2343→                        <img
+  2344→                          src={tpl.stripImageUrl}
+  2345→                          alt={tpl.name}
+  2346→                          className="max-w-full max-h-full w-auto h-auto object-contain"
+  2347→                        />
+  2348→                      ) : (
+  2349→                        <div className="absolute inset-0 flex items-center justify-center">
+  2350→                          <LayoutTemplate className="size-8 text-white/20" />
+  2351→                        </div>
+  2352→                      )}
+  2353→                      {/* Active indicator */}
+  2354→                      {isActive && (
+  2355→                        <div className="absolute top-1.5 right-1.5 size-5 rounded-full bg-emerald-500 flex items-center justify-center shadow-md">
+  2356→                          <Check className="size-3 text-white" />
+  2357→                        </div>
+  2358→                      )}
+  2359→                      {/* Auto badge */}
+  2360→                      {tpl.captureMode === 'auto' && (
+  2361→                        <div className="absolute top-1.5 left-1.5 flex items-center gap-0.5 rounded-full bg-amber-500/90 px-1.5 py-0.5">
+  2362→                          <Play className="size-2.5 text-white" />
+  2363→                          <span className="text-[9px] font-bold text-white">AUTO</span>
+  2364→                        </div>
+  2365→                      )}
+  2366→                      {/* Inactive badge */}
+  2367→                      {tpl.active === false && (
+  2368→                        <div className="absolute bottom-1.5 left-1.5 flex items-center gap-0.5 rounded-full bg-red-600/90 px-1.5 py-0.5">
+  2369→                          <Ban className="size-2.5 text-white" />
+  2370→                          <span className="text-[9px] font-bold text-white">OFF</span>
+  2371→                        </div>
+  2372→                      )}
+  2373→                    </div>
+  2374→                    {/* Template info */}
+  2375→                    <span className="text-sm font-medium text-white truncate">{tpl.name}</span>
+  2376→                    <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+  2377→                      {tpl.layout && (
+  2378→                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/10 text-stone-300">
+  2379→                          {tpl.layout}
+  2380→                        </span>
+  2381→                      )}
+  2382→                      <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
+  2383→                        tpl.captureMode === 'auto'
+  2384→                          ? 'bg-amber-500/20 text-amber-300'
+  2385→                          : 'bg-white/10 text-stone-400'
+  2386→                      }`}>
+  2387→                        {tpl.captureMode === 'auto' ? 'Auto' : 'Manual'}
+  2388→                      </span>
+  2389→                      {phCount > 0 && (
+  2390→                        <span className="text-[10px] text-stone-500">
+  2391→                          {phCount} photo{phCount > 1 ? 's' : ''}
+  2392→                        </span>
+  2393→                      )}
+  2394→                    </div>
+  2395→                    {/* Description */}
+  2396→                    {tpl.description && (
+  2397→                      <p className="text-[11px] text-stone-500 mt-1 line-clamp-2">{tpl.description}</p>
+  2398→                    )}
+  2399→                  </button>
+  2400→                )
+  2401→              })}
+  2402→            </div>
+  2403→
+  2404→            {/* Empty state */}
+  2405→            {templates.length === 0 && (
+  2406→              <div className="flex flex-col items-center justify-center py-12 text-center">
+  2407→                <LayoutTemplate className="size-12 text-stone-600 mb-3" />
+  2408→                <p className="text-sm text-stone-400">No templates available</p>
+  2409→                <p className="text-xs text-stone-500 mt-1">Create templates from the Templates page first.</p>
+  2410→              </div>
+  2411→            )}
+  2412→          </div>
+  2413→        </DialogContent>
+  2414→      </Dialog>
+  2415→    </div>
+  2416→  )
+  2417→}
+
+[showing lines 1656-2417 of 2418; use offset=2418 with limit to continue reading]
