@@ -1,0 +1,2002 @@
+     1→'use client'
+     2→
+     3→import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+     4→import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+     5→import { useSession } from 'next-auth/react'
+     6→import { toast } from 'sonner'
+     7→import { format } from 'date-fns'
+     8→import { useAppStore } from '@/lib/store'
+     9→import {
+    10→  Palette,
+    11→  Plus,
+    12→  Filter,
+    13→  X,
+    14→  Pencil,
+    15→  Frame,
+    16→  CheckCircle2,
+    17→  XCircle,
+    18→  Upload,
+    19→  ImageIcon,
+    20→  Trash2,
+    21→  Copy,
+    22→  GripVertical,
+    23→  Timer,
+    24→  Camera,
+    25→  Printer,
+    26→  Mail,
+    27→  Move,
+    28→  ZoomIn,
+    29→  LayoutGrid,
+    30→  ChevronRight,
+    31→  ChevronLeft,
+    32→  QrCode,
+    33→  Lock,
+    34→} from 'lucide-react'
+    35→
+    36→import { Button } from '@/components/ui/button'
+    37→import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+    38→import { Badge } from '@/components/ui/badge'
+    39→import { Input } from '@/components/ui/input'
+    40→import { Label } from '@/components/ui/label'
+    41→import { Switch } from '@/components/ui/switch'
+    42→import { Skeleton } from '@/components/ui/skeleton'
+    43→import { ScrollArea } from '@/components/ui/scroll-area'
+    44→import { Textarea } from '@/components/ui/textarea'
+    45→import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+    46→import { Slider } from '@/components/ui/slider'
+    47→import {
+    48→  Dialog,
+    49→  DialogContent,
+    50→  DialogDescription,
+    51→  DialogFooter,
+    52→  DialogHeader,
+    53→  DialogTitle,
+    54→} from '@/components/ui/dialog'
+    55→import {
+    56→  Select,
+    57→  SelectContent,
+    58→  SelectItem,
+    59→  SelectTrigger,
+    60→  SelectValue,
+    61→} from '@/components/ui/select'
+    62→import {
+    63→  AlertDialog,
+    64→  AlertDialogAction,
+    65→  AlertDialogCancel,
+    66→  AlertDialogContent,
+    67→  AlertDialogDescription,
+    68→  AlertDialogFooter,
+    69→  AlertDialogHeader,
+    70→  AlertDialogTitle,
+    71→} from '@/components/ui/alert-dialog'
+    72→
+    73→// ── Types ───────────────────────────────────────────────────────────────────
+    74→
+    75→type PlaceholderType = 'photo' | 'qr'
+    76→
+    77→interface Placeholder {
+    78→  x: number       // percentage 0-100
+    79→  y: number       // percentage 0-100
+    80→  width: number   // percentage 0-100
+    81→  height: number  // percentage 0-100
+    82→  borderRadius: number // px
+    83→  type?: PlaceholderType // 'qr' = digital-copy QR slot; absent = 'photo' (legacy templates)
+    84→}
+    85→
+    86→// Default size for a QR placeholder: ~20% of canvas WIDTH (pixel-square derived), centered near the bottom.
+    87→// NOTE: 15%×15% *percentages* is NOT a square in pixels on a 1:3 strip — width% and height%
+    88→// must be derived from one pixel size using the canvas real dimensions (see QR_SQUARE_* math).
+    89→const QR_PLACEHOLDER_SIZE = 20
+    90→
+    91→// Fallback strip aspect ratio (width / height) when the canvas pixel size is unknown.
+    92→// Default photo strip is 2in × 6in → 1:3.
+    93→const DEFAULT_STRIP_RATIO = 1 / 3
+    94→
+    95→// Minimum QR slot size in real canvas pixels (keeps the QR scannable / grabbable).
+    96→const MIN_QR_PIXEL_SIZE = 24
+    97→
+    98→/**
+    99→ * QR SQUARE-LOCK MATH
+   100→ * -------------------
+   101→ * A QR code must render as a square in PIXELS. Placeholder x/y/width/height are stored as
+   102→ * percentages of the strip canvas, and the canvas may have any aspect ratio, so:
+   103→ *
+   104→ *   square in pixels  ⇔  widthPct * canvasW === heightPct * canvasH
+   105→ *                     ⇔  heightPct = widthPct * (canvasW / canvasH)
+   106→ *
+   107→ * Example on a 1:3 strip (canvasW=173px, canvasH=520px):
+   108→ *   drag to a 60px square  →  widthPct  = 60 / 173 * 100 ≈ 34.68%
+   109→ *                             heightPct = 60 / 520 * 100 ≈ 11.54%
+   110→ *   34.68% * 173 = 60px === 11.54% * 520 = 60px ✓ (pixel-square, not percentage-square)
+   111→ *
+   112→ * This function takes the user's drag delta (in percentage points) for one corner handle,
+   113→ * converts it to pixels, picks ONE size value, clamps it, and derives BOTH widthPct and
+   114→ * heightPct from that single pixel size so the slot always stays pixel-square.
+   115→ *
+   116→ * The opposite corner acts as the anchor (stays fixed), matching free-form resize behavior.
+   117→ */
+   118→function resizeQrSquare(
+   119→  orig: Placeholder,
+   120→  corner: string,
+   121→  dxPct: number,
+   122→  dyPct: number,
+   123→  canvasW: number,
+   124→  canvasH: number
+   125→): Placeholder {
+   126→  if (canvasW <= 0 || canvasH <= 0) return orig
+   127→
+   128→  // Base size in pixels (width-driven; legacy non-square QR slots snap to square on first resize)
+   129→  const basePx = (orig.width / 100) * canvasW
+   130→
+   131→  // Convert drag delta from percentage points to real pixels per axis
+   132→  const dxPx = (dxPct / 100) * canvasW
+   133→  const dyPx = (dyPct / 100) * canvasH
+   134→
+   135→  // Signed growth along the dragged corner's diagonal: pick the axis the user is pulling
+   136→  // more strongly (max of the two movement magnitudes) as the single size driver.
+   137→  const up = corner.includes('n') ? -dyPx : dyPx
+   138→  const deltaPx = corner.includes('e') ? Math.max(dxPx, up) : Math.max(-dxPx, up)
+   139→
+   140→  // Clamp max size so the slot never leaves the canvas (anchor corner is the opposite one):
+   141→  // - dragging a 'w' corner keeps the right edge fixed → max width = orig.x + orig.width
+   142→  // - dragging an 'e' corner keeps the left edge fixed  → max width = 100 - orig.x
+   143→  // Same logic vertically with 'n'/'s'. The square must satisfy BOTH axis limits.
+   144→  const maxWPx = ((corner.includes('w') ? orig.x + orig.width : 100 - orig.x) / 100) * canvasW
+   145→  const maxHPx = ((corner.includes('n') ? orig.y + orig.height : 100 - orig.y) / 100) * canvasH
+   146→  const maxSizePx = Math.min(maxWPx, maxHPx)
+   147→
+   148→  // One pixel size value → both percentages (pixel-square guaranteed)
+   149→  const sizePx = Math.min(
+   150→    Math.max(basePx + deltaPx, MIN_QR_PIXEL_SIZE),
+   151→    Math.max(MIN_QR_PIXEL_SIZE, maxSizePx)
+   152→  )
+   153→  const widthPct = (sizePx / canvasW) * 100
+   154→  const heightPct = (sizePx / canvasH) * 100
+   155→
+   156→  // Keep the anchor (opposite) corner fixed
+   157→  const newX = corner.includes('w') ? orig.x + orig.width - widthPct : orig.x
+   158→  const newY = corner.includes('n') ? orig.y + orig.height - heightPct : orig.y
+   159→
+   160→  return {
+   161→    ...orig,
+   162→    x: Math.max(0, newX),
+   163→    y: Math.max(0, newY),
+   164→    width: widthPct,
+   165→    height: heightPct,
+   166→  }
+   167→}
+   168→
+   169→/**
+   170→ * Normalize a raw (JSON-parsed) placeholder into a type-safe Placeholder.
+   171→ * Legacy templates have no `type` field — they are treated as 'photo'.
+   172→ */
+   173→function normalizePlaceholder(raw: unknown): Placeholder {
+   174→  const p = (raw ?? {}) as Partial<Placeholder>
+   175→  return {
+   176→    x: typeof p.x === 'number' && !Number.isNaN(p.x) ? p.x : 10,
+   177→    y: typeof p.y === 'number' && !Number.isNaN(p.y) ? p.y : 10,
+   178→    width: typeof p.width === 'number' && !Number.isNaN(p.width) ? p.width : 35,
+   179→    height: typeof p.height === 'number' && !Number.isNaN(p.height) ? p.height : 25,
+   180→    borderRadius: typeof p.borderRadius === 'number' && !Number.isNaN(p.borderRadius) ? p.borderRadius : 4,
+   181→    type: p.type === 'qr' ? 'qr' : 'photo',
+   182→  }
+   183→}
+   184→
+   185→function normalizePlaceholders(list: unknown): Placeholder[] {
+   186→  if (!Array.isArray(list)) return []
+   187→  return list.map(normalizePlaceholder)
+   188→}
+   189→
+   190→interface TemplateItem {
+   191→  id: string
+   192→  eventId: string
+   193→  name: string
+   194→  description: string | null
+   195→  stripImageUrl: string | null
+   196→  frameUrl: string | null
+   197→  overlayUrl: string | null
+   198→  placeholders: string | null
+   199→  layout: string | null
+   200→  captureMode: string | null
+   201→  captureDelay: number | null
+   202→  includeGif: boolean
+   203→  printAuto: boolean
+   204→  emailAuto: boolean
+   205→  qrCode: boolean
+   206→  active: boolean
+   207→  settings: string | null
+   208→  createdAt: string
+   209→  updatedAt: string
+   210→  event: { id: string; name: string }
+   211→}
+   212→
+   213→interface EventOption {
+   214→  id: string
+   215→  name: string
+   216→}
+   217→
+   218→interface TemplateFormData {
+   219→  eventId: string
+   220→  name: string
+   221→  description: string
+   222→  stripImageUrl: string
+   223→  placeholders: Placeholder[]
+   224→  layout: string
+   225→  captureMode: string
+   226→  captureDelay: number
+   227→  includeGif: boolean
+   228→  printAuto: boolean
+   229→  emailAuto: boolean
+   230→  qrCode: boolean
+   231→  active: boolean
+   232→}
+   233→
+   234→const emptyForm: TemplateFormData = {
+   235→  eventId: '',
+   236→  name: '',
+   237→  description: '',
+   238→  stripImageUrl: '',
+   239→  placeholders: [],
+   240→  layout: '',
+   241→  captureMode: 'manual',
+   242→  captureDelay: 3,
+   243→  includeGif: false,
+   244→  printAuto: false,
+   245→  emailAuto: false,
+   246→  qrCode: true,
+   247→  active: true,
+   248→}
+   249→
+   250→// ── Layout Presets ──────────────────────────────────────────────────────────
+   251→
+   252→const LAYOUT_PRESETS: Record<string, { label: string; cols: number; rows: number; icon: string }> = {
+   253→  '1x2': { label: '1×2', cols: 1, rows: 2, icon: '⬜⬜' },
+   254→  '2x2': { label: '2×2', cols: 2, rows: 2, icon: '⬜⬜\n⬜⬜' },
+   255→  '1x3': { label: '1×3', cols: 1, rows: 3, icon: '⬜\n⬜\n⬜' },
+   256→  '2x3': { label: '2×3', cols: 2, rows: 3, icon: '⬜⬜\n⬜⬜\n⬜⬜' },
+   257→  '1x4': { label: '1×4', cols: 1, rows: 4, icon: '⬜\n⬜\n⬜\n⬜' },
+   258→  '3x2': { label: '3×2', cols: 3, rows: 2, icon: '⬜⬜⬜\n⬜⬜⬜' },
+   259→}
+   260→
+   261→function generatePlaceholdersFromLayout(layoutKey: string): Placeholder[] {
+   262→  const preset = LAYOUT_PRESETS[layoutKey]
+   263→  if (!preset) return []
+   264→
+   265→  const margin = 5 // 5% margin
+   266→  const gap = 3    // 3% gap between placeholders
+   267→  const totalWidth = 100 - margin * 2
+   268→  const totalHeight = 100 - margin * 2
+   269→
+   270→  const cellW = (totalWidth - gap * (preset.cols - 1)) / preset.cols
+   271→  const cellH = (totalHeight - gap * (preset.rows - 1)) / preset.rows
+   272→
+   273→  const placeholders: Placeholder[] = []
+   274→  for (let r = 0; r < preset.rows; r++) {
+   275→    for (let c = 0; c < preset.cols; c++) {
+   276→      placeholders.push({
+   277→        x: margin + c * (cellW + gap),
+   278→        y: margin + r * (cellH + gap),
+   279→        width: cellW,
+   280→        height: cellH,
+   281→        borderRadius: 4,
+   282→      })
+   283→    }
+   284→  }
+   285→  return placeholders
+   286→}
+   287→
+   288→// ── Visual Layout Icon Component ────────────────────────────────────────────
+   289→
+   290→function LayoutPresetIcon({ cols, rows }: { cols: number; rows: number }) {
+   291→  return (
+   292→    <div className="grid gap-[2px] p-1" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)` }}>
+   293→      {Array.from({ length: cols * rows }).map((_, i) => (
+   294→        <div
+   295→          key={i}
+   296→          className="w-3 h-3 rounded-[2px] border border-current"
+   297→        />
+   298→      ))}
+   299→    </div>
+   300→  )
+   301→}
+   302→
+   303→// ── Draggable Placeholder Canvas ────────────────────────────────────────────
+   304→
+   305→function PlaceholderCanvas({
+   306→  stripImageUrl,
+   307→  placeholders,
+   308→  selectedPlaceholder,
+   309→  onSelectPlaceholder,
+   310→  onUpdatePlaceholders,
+   311→  onCanvasMetrics,
+   312→}: {
+   313→  stripImageUrl: string
+   314→  placeholders: Placeholder[]
+   315→  selectedPlaceholder: number | null
+   316→  onSelectPlaceholder: (index: number | null) => void
+   317→  onUpdatePlaceholders: (placeholders: Placeholder[]) => void
+   318→  /** Reports the canvas's real pixel dimensions (used to keep newly added QR slots pixel-square). */
+   319→  onCanvasMetrics?: (metrics: { width: number; height: number }) => void
+   320→}) {
+   321→  const canvasRef = useRef<HTMLDivElement>(null)
+   322→  const wrapperRef = useRef<HTMLDivElement>(null)
+   323→  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null)
+   324→  const [wrapperWidth, setWrapperWidth] = useState<number>(0)
+   325→  const dragState = useRef<{
+   326→    type: 'move' | 'resize'
+   327→    index: number
+   328→    startX: number
+   329→    startY: number
+   330→    origPlaceholder: Placeholder
+   331→    corner?: string
+   332→  } | null>(null)
+   333→
+   334→  // Track wrapper width for responsive container sizing
+   335→  useEffect(() => {
+   336→    if (!wrapperRef.current) return
+   337→    const observer = new ResizeObserver((entries) => {
+   338→      for (const entry of entries) {
+   339→        setWrapperWidth(entry.contentRect.width)
+   340→      }
+   341→    })
+   342→    observer.observe(wrapperRef.current)
+   343→    return () => observer.disconnect()
+   344→  }, [])
+   345→
+   346→  // Calculate container dimensions maintaining the image's original aspect ratio
+   347→  // Default: 2 inches × 6 inches (1:3 ratio) for photo strips
+   348→  const MAX_CANVAS_HEIGHT = 520
+   349→  const canvasSize = useMemo(() => {
+   350→    const ratio = naturalSize ? naturalSize.w / naturalSize.h : 1 / 3 // default 2×6 = 1:3
+   351→    // Calculate dimensions: start with max height, derive width from aspect ratio
+   352→    let h = MAX_CANVAS_HEIGHT
+   353→    let w = Math.round(h * ratio)
+   354→    // If calculated width exceeds parent, constrain by width instead
+   355→    if (wrapperWidth && w > wrapperWidth) {
+   356→      w = Math.floor(wrapperWidth)
+   357→      h = Math.round(w / ratio)
+   358→    }
+   359→    return { w, h }
+   360→  }, [naturalSize, wrapperWidth])
+   361→
+   362→  const containerStyle = useMemo((): React.CSSProperties => ({
+   363→    width: `${canvasSize.w}px`,
+   364→    height: `${canvasSize.h}px`,
+   365→  }), [canvasSize])
+   366→
+   367→  // Report real pixel dimensions to the parent (kept in a ref to avoid re-render loops)
+   368→  const onCanvasMetricsRef = useRef(onCanvasMetrics)
+   369→  useEffect(() => {
+   370→    onCanvasMetricsRef.current = onCanvasMetrics
+   371→  }, [onCanvasMetrics])
+   372→  useEffect(() => {
+   373→    onCanvasMetricsRef.current?.({ width: canvasSize.w, height: canvasSize.h })
+   374→  }, [canvasSize])
+   375→
+   376→  const getPercentage = useCallback((clientX: number, clientY: number) => {
+   377→    if (!canvasRef.current) return { x: 0, y: 0 }
+   378→    const rect = canvasRef.current.getBoundingClientRect()
+   379→    return {
+   380→      x: Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100)),
+   381→      y: Math.max(0, Math.min(100, ((clientY - rect.top) / rect.height) * 100)),
+   382→    }
+   383→  }, [])
+   384→
+   385→  const handleMouseDown = useCallback((
+   386→    e: React.MouseEvent,
+   387→    index: number,
+   388→    type: 'move' | 'resize',
+   389→    corner?: string
+   390→  ) => {
+   391→    e.preventDefault()
+   392→    e.stopPropagation()
+   393→    onSelectPlaceholder(index)
+   394→    dragState.current = {
+   395→      type,
+   396→      index,
+   397→      startX: e.clientX,
+   398→      startY: e.clientY,
+   399→      origPlaceholder: { ...placeholders[index] },
+   400→      corner,
+   401→    }
+   402→  }, [placeholders, onSelectPlaceholder])
+   403→
+   404→  useEffect(() => {
+   405→    const handleMouseMove = (e: MouseEvent) => {
+   406→      if (!dragState.current) return
+   407→      const { type, index, origPlaceholder, corner } = dragState.current
+   408→      const delta = getPercentage(e.clientX, e.clientY)
+   409→      const startDelta = getPercentage(dragState.current.startX, dragState.current.startY)
+   410→      const dx = delta.x - startDelta.x
+   411→      const dy = delta.y - startDelta.y
+   412→
+   413→      const updated = [...placeholders]
+   414→
+   415→      if (type === 'move') {
+   416→        updated[index] = {
+   417→          ...origPlaceholder,
+   418→          x: Math.max(0, Math.min(100 - origPlaceholder.width, origPlaceholder.x + dx)),
+   419→          y: Math.max(0, Math.min(100 - origPlaceholder.height, origPlaceholder.y + dy)),
+   420→        }
+   421→      } else if (type === 'resize' && corner) {
+   422→        if (origPlaceholder.type === 'qr') {
+   423→          // QR slots are locked to a square in PIXELS (aspect-ratio constraint).
+   424→          // Drag still controls the size — but both width% and height% are derived from
+   425→          // one pixel size using the canvas's real dimensions, so it can never skew.
+   426→          const rect = canvasRef.current?.getBoundingClientRect()
+   427→          const cw = rect?.width ?? 0
+   428→          const ch = rect?.height ?? 0
+   429→          updated[index] = resizeQrSquare(origPlaceholder, corner, dx, dy, cw, ch)
+   430→        } else {
+   431→          let newX = origPlaceholder.x
+   432→          let newY = origPlaceholder.y
+   433→          let newW = origPlaceholder.width
+   434→          let newH = origPlaceholder.height
+   435→
+   436→          if (corner.includes('e')) {
+   437→            newW = Math.max(5, Math.min(100 - origPlaceholder.x, origPlaceholder.width + dx))
+   438→          }
+   439→          if (corner.includes('w')) {
+   440→            newX = Math.max(0, origPlaceholder.x + dx)
+   441→            newW = Math.max(5, origPlaceholder.width - dx)
+   442→            if (newX + newW > 100) newW = 100 - newX
+   443→          }
+   444→          if (corner.includes('s')) {
+   445→            newH = Math.max(5, Math.min(100 - origPlaceholder.y, origPlaceholder.height + dy))
+   446→          }
+   447→          if (corner.includes('n')) {
+   448→            newY = Math.max(0, origPlaceholder.y + dy)
+   449→            newH = Math.max(5, origPlaceholder.height - dy)
+   450→            if (newY + newH > 100) newH = 100 - newY
+   451→          }
+   452→
+   453→          updated[index] = { ...origPlaceholder, x: newX, y: newY, width: newW, height: newH }
+   454→        }
+   455→      }
+   456→
+   457→      onUpdatePlaceholders(updated)
+   458→    }
+   459→
+   460→    const handleMouseUp = () => {
+   461→      dragState.current = null
+   462→    }
+   463→
+   464→    window.addEventListener('mousemove', handleMouseMove)
+   465→    window.addEventListener('mouseup', handleMouseUp)
+   466→    return () => {
+   467→      window.removeEventListener('mousemove', handleMouseMove)
+   468→      window.removeEventListener('mouseup', handleMouseUp)
+   469→    }
+   470→  }, [placeholders, getPercentage, onUpdatePlaceholders])
+   471→
+   472→  const handleCanvasClick = useCallback((e: React.MouseEvent) => {
+   473→    if (e.target === canvasRef.current) {
+   474→      onSelectPlaceholder(null)
+   475→    }
+   476→  }, [onSelectPlaceholder])
+   477→
+   478→  // Touch support
+   479→  const handleTouchStart = useCallback((
+   480→    e: React.TouchEvent,
+   481→    index: number,
+   482→    type: 'move' | 'resize',
+   483→    corner?: string
+   484→  ) => {
+   485→    e.stopPropagation()
+   486→    const touch = e.touches[0]
+   487→    onSelectPlaceholder(index)
+   488→    dragState.current = {
+   489→      type,
+   490→      index,
+   491→      startX: touch.clientX,
+   492→      startY: touch.clientY,
+   493→      origPlaceholder: { ...placeholders[index] },
+   494→      corner,
+   495→    }
+   496→  }, [placeholders, onSelectPlaceholder])
+   497→
+   498→  useEffect(() => {
+   499→    const handleTouchMove = (e: TouchEvent) => {
+   500→      if (!dragState.current) return
+   501→      const touch = e.touches[0]
+   502→      const { type, index, origPlaceholder, corner } = dragState.current
+   503→      const delta = getPercentage(touch.clientX, touch.clientY)
+   504→      const startDelta = getPercentage(dragState.current.startX, dragState.current.startY)
+   505→      const dx = delta.x - startDelta.x
+   506→      const dy = delta.y - startDelta.y
+   507→
+   508→      const updated = [...placeholders]
+   509→
+   510→      if (type === 'move') {
+   511→        updated[index] = {
+   512→          ...origPlaceholder,
+   513→          x: Math.max(0, Math.min(100 - origPlaceholder.width, origPlaceholder.x + dx)),
+   514→          y: Math.max(0, Math.min(100 - origPlaceholder.height, origPlaceholder.y + dy)),
+   515→        }
+   516→      } else if (type === 'resize' && corner) {
+   517→        if (origPlaceholder.type === 'qr') {
+   518→          // Touch resize — same pixel-square lock as mouse resize (see resizeQrSquare).
+   519→          const rect = canvasRef.current?.getBoundingClientRect()
+   520→          const cw = rect?.width ?? 0
+   521→          const ch = rect?.height ?? 0
+   522→          updated[index] = resizeQrSquare(origPlaceholder, corner, dx, dy, cw, ch)
+   523→        } else {
+   524→          let newX = origPlaceholder.x
+   525→          let newY = origPlaceholder.y
+   526→          let newW = origPlaceholder.width
+   527→          let newH = origPlaceholder.height
+   528→
+   529→          if (corner.includes('e')) {
+   530→            newW = Math.max(5, Math.min(100 - origPlaceholder.x, origPlaceholder.width + dx))
+   531→          }
+   532→          if (corner.includes('w')) {
+   533→            newX = Math.max(0, origPlaceholder.x + dx)
+   534→            newW = Math.max(5, origPlaceholder.width - dx)
+   535→            if (newX + newW > 100) newW = 100 - newX
+   536→          }
+   537→          if (corner.includes('s')) {
+   538→            newH = Math.max(5, Math.min(100 - origPlaceholder.y, origPlaceholder.height + dy))
+   539→          }
+   540→          if (corner.includes('n')) {
+   541→            newY = Math.max(0, origPlaceholder.y + dy)
+   542→            newH = Math.max(5, origPlaceholder.height - dy)
+   543→            if (newY + newH > 100) newH = 100 - newY
+   544→          }
+   545→
+   546→          updated[index] = { ...origPlaceholder, x: newX, y: newY, width: newW, height: newH }
+   547→        }
+   548→      }
+   549→
+   550→      onUpdatePlaceholders(updated)
+   551→    }
+   552→
+   553→    const handleTouchEnd = () => {
+   554→      dragState.current = null
+   555→    }
+   556→
+   557→    window.addEventListener('touchmove', handleTouchMove, { passive: false })
+   558→    window.addEventListener('touchend', handleTouchEnd)
+   559→    return () => {
+   560→      window.removeEventListener('touchmove', handleTouchMove)
+   561→      window.removeEventListener('touchend', handleTouchEnd)
+   562→    }
+   563→  }, [placeholders, getPercentage, onUpdatePlaceholders])
+   564→
+   565→  return (
+   566→    <div ref={wrapperRef} className="flex justify-center overflow-hidden">
+   567→      <div
+   568→        ref={canvasRef}
+   569→        className="relative border-2 border-dashed border-muted-foreground/30 rounded-lg overflow-hidden bg-muted/50 cursor-crosshair"
+   570→        style={containerStyle}
+   571→        onClick={handleCanvasClick}
+   572→      >
+   573→        {/* Strip Image Background */}
+   574→        {stripImageUrl ? (
+   575→          <img
+   576→            src={stripImageUrl}
+   577→            alt="Strip design"
+   578→            className="absolute inset-0 w-full h-full object-fill pointer-events-none"
+   579→            draggable={false}
+   580→            onLoad={(e) => {
+   581→              const img = e.currentTarget
+   582→              if (img.naturalWidth && img.naturalHeight) {
+   583→                setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight })
+   584→              }
+   585→            }}
+   586→          />
+   587→        ) : (
+   588→          <div className="absolute inset-0 flex items-center justify-center">
+   589→            <div className="text-center text-muted-foreground/50">
+   590→              <ImageIcon className="size-12 mx-auto mb-2" />
+   591→              <p className="text-sm">Upload a strip design</p>
+   592→            </div>
+   593→          </div>
+   594→        )}
+   595→
+   596→      {/* Placeholders */}
+   597→      {placeholders.map((p, i) => {
+   598→        const isQr = p.type === 'qr'
+   599→        return (
+   600→          <div
+   601→            key={i}
+   602→            className={`absolute group ${
+   603→              selectedPlaceholder === i
+   604→                ? `ring-2 ${isQr ? 'ring-amber-500' : 'ring-emerald-500'} ring-offset-1 ring-offset-transparent`
+   605→                : `hover:ring-2 ${isQr ? 'hover:ring-amber-500/50' : 'hover:ring-emerald-500/50'}`
+   606→            }`}
+   607→            style={{
+   608→              left: `${p.x}%`,
+   609→              top: `${p.y}%`,
+   610→              width: `${p.width}%`,
+   611→              height: `${p.height}%`,
+   612→            }}
+   613→            onMouseDown={(e) => handleMouseDown(e, i, 'move')}
+   614→            onTouchStart={(e) => handleTouchStart(e, i, 'move')}
+   615→            title={isQr ? 'QR slots are locked to a square' : undefined}
+   616→          >
+   617→            {isQr ? (
+   618→              /* QR slot body — the inner QR preview is FORCED square in pixels, even if a
+   619→                 legacy template stored a non-square slot. The square side is the smaller
+   620→                 of the slot's pixel width/height, centered inside the slot. */
+   621→              (() => {
+   622→                const slotWpx = (p.width / 100) * canvasSize.w
+   623→                const slotHpx = (p.height / 100) * canvasSize.h
+   624→                const side = Math.max(0, Math.min(slotWpx, slotHpx))
+   625→                return (
+   626→                  <div className="absolute inset-0 flex items-center justify-center cursor-move select-none">
+   627→                    <div
+   628→                      className="border-2 border-dashed border-purple-500/70 bg-purple-500/10 flex items-center justify-center gap-1 overflow-hidden"
+   629→                      style={{
+   630→                        width: `${side}px`,
+   631→                        height: `${side}px`,
+   632→                        borderRadius: `${Math.min(p.borderRadius, side / 2)}px`,
+   633→                      }}
+   634→                    >
+   635→                      <QrCode className="size-4 text-purple-600 dark:text-purple-400 shrink-0" />
+   636→                      <span className="text-purple-600 dark:text-purple-400 font-semibold text-[10px] leading-tight text-center">
+   637→                        QR — digital copy link
+   638→                      </span>
+   639→                    </div>
+   640→                  </div>
+   641→                )
+   642→              })()
+   643→            ) : (
+   644→              /* Photo placeholder body — free-form, no aspect constraint */
+   645→              <div
+   646→                className="w-full h-full border-2 border-dashed border-emerald-500/70 bg-emerald-500/10 rounded-md flex items-center justify-center cursor-move select-none"
+   647→                style={{ borderRadius: `${p.borderRadius}px` }}
+   648→              >
+   649→                <span className="text-emerald-600 dark:text-emerald-400 font-bold text-lg drop-shadow-sm">
+   650→                  {i + 1}
+   651→                </span>
+   652→              </div>
+   653→            )}
+   654→
+   655→            {/* Square-lock indicator for QR slots */}
+   656→            {isQr && (
+   657→              <div
+   658→                className="absolute -top-2 left-1/2 -translate-x-1/2 z-20 bg-purple-600 text-white rounded-full p-0.5 shadow-sm pointer-events-none"
+   659→                title="QR slots are locked to a square"
+   660→                aria-label="QR slots are locked to a square"
+   661→              >
+   662→                <Lock className="size-2.5" />
+   663→              </div>
+   664→            )}
+   665→
+   666→            {/* Resize handles - only show when selected.
+   667→                QR handles are visually distinct (amber + white ring) — they resize
+   668→                with a locked 1:1 pixel aspect ratio (see resizeQrSquare). */}
+   669→            {selectedPlaceholder === i && (
+   670→              <>
+   671→                {/* NW */}
+   672→                <div
+   673→                  className={`absolute -top-1 -left-1 w-3 h-3 rounded-full cursor-nw-resize z-10 ${
+   674→                    isQr
+   675→                      ? 'bg-amber-500 ring-1 ring-white shadow-sm'
+   676→                      : 'bg-emerald-500'
+   677→                  }`}
+   678→                  title={isQr ? 'Resize QR — locked to a square' : undefined}
+   679→                  aria-label={isQr ? 'Resize QR corner (square locked)' : 'Resize corner'}
+   680→                  onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'nw')}
+   681→                  onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'nw')}
+   682→                />
+   683→                {/* NE */}
+   684→                <div
+   685→                  className={`absolute -top-1 -right-1 w-3 h-3 rounded-full cursor-ne-resize z-10 ${
+   686→                    isQr
+   687→                      ? 'bg-amber-500 ring-1 ring-white shadow-sm'
+   688→                      : 'bg-emerald-500'
+   689→                  }`}
+   690→                  title={isQr ? 'Resize QR — locked to a square' : undefined}
+   691→                  aria-label={isQr ? 'Resize QR corner (square locked)' : 'Resize corner'}
+   692→                  onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'ne')}
+   693→                  onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'ne')}
+   694→                />
+   695→                {/* SW */}
+   696→                <div
+   697→                  className={`absolute -bottom-1 -left-1 w-3 h-3 rounded-full cursor-sw-resize z-10 ${
+   698→                    isQr
+   699→                      ? 'bg-amber-500 ring-1 ring-white shadow-sm'
+   700→                      : 'bg-emerald-500'
+   701→                  }`}
+   702→                  title={isQr ? 'Resize QR — locked to a square' : undefined}
+   703→                  aria-label={isQr ? 'Resize QR corner (square locked)' : 'Resize corner'}
+   704→                  onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'sw')}
+   705→                  onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'sw')}
+   706→                />
+   707→                {/* SE */}
+   708→                <div
+   709→                  className={`absolute -bottom-1 -right-1 w-3 h-3 rounded-full cursor-se-resize z-10 ${
+   710→                    isQr
+   711→                      ? 'bg-amber-500 ring-1 ring-white shadow-sm'
+   712→                      : 'bg-emerald-500'
+   713→                  }`}
+   714→                  title={isQr ? 'Resize QR — locked to a square' : undefined}
+   715→                  aria-label={isQr ? 'Resize QR corner (square locked)' : 'Resize corner'}
+   716→                  onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'se')}
+   717→                  onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'se')}
+   718→                />
+   719→              </>
+   720→            )}
+   721→          </div>
+   722→        )
+   723→      })}
+   724→      </div>
+   725→    </div>
+   726→  )
+   727→}
+   728→
+   729→// ── Mini Template Preview ───────────────────────────────────────────────────
+   730→
+   731→function MiniTemplatePreview({ template }: { template: TemplateItem }) {
+   732→  const placeholders: Placeholder[] = template.placeholders
+   733→    ? (() => {
+   734→        try { return normalizePlaceholders(JSON.parse(template.placeholders)) } catch { return [] }
+   735→      })()
+   736→    : []
+   737→  const imageUrl = template.stripImageUrl || template.frameUrl
+   738→  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null)
+   739→
+   740→  // Calculate container dimensions maintaining the image's original aspect ratio
+   741→  // Default: 2 inches × 6 inches (1:3 ratio) for photo strips
+   742→  const MAX_PREVIEW_HEIGHT = 280
+   743→  const getContainerStyle = (): React.CSSProperties => {
+   744→    if (naturalSize) {
+   745→      const ratio = naturalSize.w / naturalSize.h
+   746→      const h = MAX_PREVIEW_HEIGHT
+   747→      const w = Math.round(h * ratio)
+   748→      return { width: `${w}px`, height: `${h}px` }
+   749→    }
+   750→    // No image — default to 2:6 (1:3) photo strip ratio
+   751→    const defaultW = Math.round(MAX_PREVIEW_HEIGHT / 3)
+   752→    return { width: `${defaultW}px`, height: `${MAX_PREVIEW_HEIGHT}px` }
+   753→  }
+   754→
+   755→  return (
+   756→    <div className="flex justify-center">
+   757→      <div className="relative bg-muted/50 rounded-md overflow-hidden" style={getContainerStyle()}>
+   758→        {imageUrl ? (
+   759→          <img
+   760→            src={imageUrl}
+   761→            alt={template.name}
+   762→            className="absolute inset-0 w-full h-full object-fill"
+   763→            draggable={false}
+   764→            onLoad={(e) => {
+   765→              const img = e.currentTarget
+   766→              if (img.naturalWidth && img.naturalHeight) {
+   767→                setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight })
+   768→              }
+   769→            }}
+   770→          />
+   771→        ) : (
+   772→          <div className="absolute inset-0 flex items-center justify-center">
+   773→            <Frame className="size-8 text-muted-foreground/40" />
+   774→          </div>
+   775→        )}
+   776→        {placeholders.map((p, i) =>
+   777→          p.type === 'qr' ? (
+   778→            <div
+   779→              key={i}
+   780→              className="absolute border border-purple-500/60 bg-purple-500/10 rounded-[2px] flex items-center justify-center"
+   781→              style={{
+   782→                left: `${p.x}%`,
+   783→                top: `${p.y}%`,
+   784→                width: `${p.width}%`,
+   785→                height: `${p.height}%`,
+   786→              }}
+   787→            >
+   788→              <QrCode className="size-3 text-purple-600 dark:text-purple-400" />
+   789→            </div>
+   790→          ) : (
+   791→            <div
+   792→              key={i}
+   793→              className="absolute border border-emerald-500/50 bg-emerald-500/10 rounded-[2px]"
+   794→              style={{
+   795→                left: `${p.x}%`,
+   796→                top: `${p.y}%`,
+   797→                width: `${p.width}%`,
+   798→                height: `${p.height}%`,
+   799→              }}
+   800→            />
+   801→          )
+   802→        )}
+   803→      </div>
+   804→    </div>
+   805→  )
+   806→}
+   807→
+   808→// ── Main Templates Page ─────────────────────────────────────────────────────
+   809→
+   810→export default function TemplatesPage() {
+   811→  const queryClient = useQueryClient()
+   812→  const { data: session } = useSession()
+   813→  const currentRole = (session?.user as any)?.role as string | undefined
+   814→  const currentOrgId = (session?.user as any)?.organizationId as string | undefined
+   815→  const isFacilitatorRole = currentRole === 'FACILITATOR'
+   816→
+   817→  // State
+   818→  const [page, setPage] = useState(1)
+   819→  const [filterEventId, setFilterEventId] = useState<string>('all')
+   820→  const [dialogOpen, setDialogOpen] = useState(false)
+   821→  const [isEditing, setIsEditing] = useState(false)
+   822→  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null)
+   823→  const [form, setForm] = useState<TemplateFormData>(emptyForm)
+   824→  const [currentStep, setCurrentStep] = useState(1)
+   825→  const [selectedPlaceholder, setSelectedPlaceholder] = useState<number | null>(null)
+   826→  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
+   827→  const [deletingTemplateId, setDeletingTemplateId] = useState<string | null>(null)
+   828→  const [uploading, setUploading] = useState(false)
+   829→  const fileInputRef = useRef<HTMLInputElement>(null)
+   830→
+   831→  // Fetch templates
+   832→  const { data: templatesData, isLoading, isError, refetch: refetchTemplates } = useQuery({
+   833→    queryKey: ['templates', page, filterEventId, currentRole, currentOrgId],
+   834→    queryFn: async () => {
+   835→      const params = new URLSearchParams({ page: String(page), limit: '10' })
+   836→      if (filterEventId && filterEventId !== 'all') params.set('eventId', filterEventId)
+   837→      if (currentRole) params.set('userRole', currentRole)
+   838→      if (currentOrgId) params.set('userOrgId', currentOrgId)
+   839→      const res = await fetch(`/api/templates?${params}`)
+   840→      const json = await res.json()
+   841→      if (!json.success) throw new Error(json.error || 'Failed to fetch templates')
+   842→      return json
+   843→    },
+   844→    retry: 2,
+   845→  })
+   846→
+   847→  // Fetch events
+   848→  const { data: eventsData } = useQuery({
+   849→    queryKey: ['events-list', currentRole, currentOrgId],
+   850→    queryFn: async () => {
+   851→      const params = new URLSearchParams({ limit: '100' })
+   852→      if (currentRole) params.set('userRole', currentRole)
+   853→      if (currentOrgId) params.set('userOrgId', currentOrgId)
+   854→      const res = await fetch(`/api/events?${params.toString()}`)
+   855→      const json = await res.json()
+   856→      if (!json.success) throw new Error(json.error)
+   857→      return json
+   858→    },
+   859→    retry: 2,
+   860→  })
+   861→
+   862→  const events: EventOption[] = eventsData?.data ?? []
+   863→  const templates: TemplateItem[] = templatesData?.data ?? []
+   864→  const totalPages = templatesData?.total ? Math.ceil(templatesData.total / 10) : 1
+   865→
+   866→  // Create mutation
+   867→  const createMutation = useMutation({
+   868→    mutationFn: async (data: TemplateFormData) => {
+   869→      const res = await fetch('/api/templates', {
+   870→        method: 'POST',
+   871→        headers: { 'Content-Type': 'application/json' },
+   872→        body: JSON.stringify({
+   873→          eventId: data.eventId,
+   874→          name: data.name,
+   875→          description: data.description || null,
+   876→          stripImageUrl: data.stripImageUrl || null,
+   877→          placeholders: data.placeholders,
+   878→          layout: data.layout || null,
+   879→          captureMode: data.captureMode,
+   880→          captureDelay: data.captureDelay,
+   881→          includeGif: data.includeGif,
+   882→          printAuto: data.printAuto,
+   883→          emailAuto: data.emailAuto,
+   884→          qrCode: data.qrCode,
+   885→          active: data.active,
+   886→        }),
+   887→      })
+   888→      const json = await res.json()
+   889→      if (!json.success) throw new Error(json.error || 'Failed to create template')
+   890→      return json
+   891→    },
+   892→    onSuccess: () => {
+   893→      queryClient.invalidateQueries({ queryKey: ['templates'] })
+   894→      toast.success('Template created', { description: 'The template has been created successfully.' })
+   895→      closeDialog()
+   896→    },
+   897→    onError: (err: Error) => {
+   898→      toast.error('Error', { description: err.message })
+   899→    },
+   900→  })
+   901→
+   902→  // Update mutation
+   903→  const updateMutation = useMutation({
+   904→    mutationFn: async ({ id, data }: { id: string; data: TemplateFormData }) => {
+   905→      const res = await fetch(`/api/templates/${id}`, {
+   906→        method: 'PUT',
+   907→        headers: { 'Content-Type': 'application/json' },
+   908→        body: JSON.stringify({
+   909→          name: data.name,
+   910→          description: data.description || null,
+   911→          stripImageUrl: data.stripImageUrl || null,
+   912→          placeholders: data.placeholders,
+   913→          layout: data.layout || null,
+   914→          captureMode: data.captureMode,
+   915→          captureDelay: data.captureDelay,
+   916→          includeGif: data.includeGif,
+   917→          printAuto: data.printAuto,
+   918→          emailAuto: data.emailAuto,
+   919→          qrCode: data.qrCode,
+   920→          active: data.active,
+   921→        }),
+   922→      })
+   923→      const json = await res.json()
+   924→      if (!json.success) throw new Error(json.error || 'Failed to update template')
+   925→      return json
+   926→    },
+   927→    onSuccess: () => {
+   928→      queryClient.invalidateQueries({ queryKey: ['templates'] })
+   929→      toast.success('Template updated', { description: 'The template has been updated successfully.' })
+   930→      closeDialog()
+   931→    },
+   932→    onError: (err: Error) => {
+   933→      toast.error('Error', { description: err.message })
+   934→    },
+   935→  })
+   936→
+   937→  // Toggle active mutation
+   938→  const toggleActiveMutation = useMutation({
+   939→    mutationFn: async ({ id, active }: { id: string; active: boolean }) => {
+   940→      const res = await fetch(`/api/templates/${id}`, {
+   941→        method: 'PUT',
+   942→        headers: { 'Content-Type': 'application/json' },
+   943→        body: JSON.stringify({ active }),
+   944→      })
+   945→      const json = await res.json()
+   946→      if (!json.success) throw new Error(json.error || 'Failed to update template')
+   947→      return json
+   948→    },
+   949→    onSuccess: () => {
+   950→      queryClient.invalidateQueries({ queryKey: ['templates'] })
+   951→      toast.success('Status updated')
+   952→    },
+   953→    onError: (err: Error) => {
+   954→      toast.error('Error', { description: err.message })
+   955→    },
+   956→  })
+   957→
+   958→  // Duplicate mutation
+   959→  const duplicateMutation = useMutation({
+   960→    mutationFn: async (template: TemplateItem) => {
+   961→      const res = await fetch('/api/templates', {
+   962→        method: 'POST',
+   963→        headers: { 'Content-Type': 'application/json' },
+   964→        body: JSON.stringify({
+   965→          eventId: template.eventId,
+   966→          name: `${template.name} (Copy)`,
+   967→          description: template.description,
+   968→          stripImageUrl: template.stripImageUrl,
+   969→          placeholders: template.placeholders,
+   970→          layout: template.layout,
+   971→          captureMode: template.captureMode || 'manual',
+   972→          captureDelay: template.captureDelay || 3,
+   973→          includeGif: template.includeGif,
+   974→          printAuto: template.printAuto,
+   975→          emailAuto: template.emailAuto,
+   976→          qrCode: template.qrCode,
+   977→          active: true,
+   978→        }),
+   979→      })
+   980→      const json = await res.json()
+   981→      if (!json.success) throw new Error(json.error || 'Failed to duplicate template')
+   982→      return json
+   983→    },
+   984→    onSuccess: () => {
+   985→      queryClient.invalidateQueries({ queryKey: ['templates'] })
+   986→      toast.success('Template duplicated')
+   987→    },
+   988→    onError: (err: Error) => {
+   989→      toast.error('Error', { description: err.message })
+   990→    },
+   991→  })
+   992→
+   993→  // Delete mutation
+   994→  const deleteMutation = useMutation({
+   995→    mutationFn: async (id: string) => {
+   996→      const res = await fetch(`/api/templates/${id}`, { method: 'DELETE' })
+   997→      const json = await res.json()
+   998→      if (!json.success) throw new Error(json.error || 'Failed to delete template')
+   999→      return json
+  1000→    },
+  1001→    onSuccess: () => {
+  1002→      queryClient.invalidateQueries({ queryKey: ['templates'] })
+  1003→      toast.success('Template deleted')
+  1004→      setDeleteDialogOpen(false)
+  1005→      setDeletingTemplateId(null)
+  1006→    },
+  1007→    onError: (err: Error) => {
+  1008→      toast.error('Error', { description: err.message })
+  1009→    },
+  1010→  })
+  1011→
+  1012→  // ── Handlers ────────────────────────────────────────────────────────────
+  1013→
+  1014→  function closeDialog() {
+  1015→    setDialogOpen(false)
+  1016→    setIsEditing(false)
+  1017→    setEditingTemplateId(null)
+  1018→    setForm(emptyForm)
+  1019→    setCurrentStep(1)
+  1020→    setSelectedPlaceholder(null)
+  1021→  }
+  1022→
+  1023→  function openCreate() {
+  1024→    setForm(emptyForm)
+  1025→    setIsEditing(false)
+  1026→    setEditingTemplateId(null)
+  1027→    setCurrentStep(1)
+  1028→    setSelectedPlaceholder(null)
+  1029→    setDialogOpen(true)
+  1030→  }
+  1031→
+  1032→  function openEdit(template: TemplateItem) {
+  1033→    const parsedPlaceholders: Placeholder[] = template.placeholders
+  1034→      ? (() => { try { return normalizePlaceholders(JSON.parse(template.placeholders)) } catch { return [] } })()
+  1035→      : []
+  1036→
+  1037→    setForm({
+  1038→      eventId: template.eventId,
+  1039→      name: template.name,
+  1040→      description: template.description || '',
+  1041→      stripImageUrl: template.stripImageUrl || template.frameUrl || '',
+  1042→      placeholders: parsedPlaceholders,
+  1043→      layout: template.layout || '',
+  1044→      captureMode: template.captureMode || 'manual',
+  1045→      captureDelay: template.captureDelay || 3,
+  1046→      includeGif: template.includeGif,
+  1047→      printAuto: template.printAuto,
+  1048→      emailAuto: template.emailAuto,
+  1049→      qrCode: template.qrCode !== false, // default ON for legacy templates
+  1050→      active: template.active,
+  1051→    })
+  1052→    setIsEditing(true)
+  1053→    setEditingTemplateId(template.id)
+  1054→    setCurrentStep(1)
+  1055→    setSelectedPlaceholder(null)
+  1056→    setDialogOpen(true)
+  1057→  }
+  1058→
+  1059→  async function handleFileUpload(file: File) {
+  1060→    setUploading(true)
+  1061→    try {
+  1062→      const formData = new FormData()
+  1063→      formData.append('file', file)
+  1064→
+  1065→      const res = await fetch('/api/upload', {
+  1066→        method: 'POST',
+  1067→        body: formData,
+  1068→      })
+  1069→
+  1070→      // Guard against HTML responses (e.g. redirects, 404 pages)
+  1071→      const contentType = res.headers.get('content-type') || ''
+  1072→      if (!contentType.includes('application/json')) {
+  1073→        // Server returned non-JSON (likely HTML error page or redirect)
+  1074→        if (res.status === 401) {
+  1075→          throw new Error('Please sign in to upload files.')
+  1076→        }
+  1077→        throw new Error(`Server returned ${res.status} — please try again.`)
+  1078→      }
+  1079→
+  1080→      const json = await res.json()
+  1081→      const errMsg = typeof json.error === 'string'
+  1082→        ? json.error
+  1083→        : (json.error?.message || JSON.stringify(json.error) || 'Upload failed')
+  1084→      if (!json.success) throw new Error(errMsg)
+  1085→
+  1086→      setForm((f) => ({ ...f, stripImageUrl: json.data.url }))
+  1087→      toast.success('Image uploaded')
+  1088→    } catch (err: any) {
+  1089→      console.error('Upload error:', err)
+  1090→      const errMsg = typeof err === 'string' ? err : (err?.message || 'Upload failed')
+  1091→      toast.error('Upload failed', { description: errMsg })
+  1092→    } finally {
+  1093→      setUploading(false)
+  1094→      if (fileInputRef.current) fileInputRef.current.value = ''
+  1095→    }
+  1096→  }
+  1097→
+  1098→  function handleDrop(e: React.DragEvent) {
+  1099→    e.preventDefault()
+  1100→    const file = e.dataTransfer.files[0]
+  1101→    if (file && file.type.startsWith('image/')) {
+  1102→      handleFileUpload(file)
+  1103→    }
+  1104→  }
+  1105→
+  1106→  function handleFileInput(e: React.ChangeEvent<HTMLInputElement>) {
+  1107→    const file = e.target.files?.[0]
+  1108→    if (file) {
+  1109→      handleFileUpload(file)
+  1110→    }
+  1111→  }
+  1112→
+  1113→  function handleLayoutPreset(layoutKey: string) {
+  1114→    const newPlaceholders = generatePlaceholdersFromLayout(layoutKey)
+  1115→    setForm((f) => ({
+  1116→      ...f,
+  1117→      layout: layoutKey,
+  1118→      placeholders: newPlaceholders,
+  1119→    }))
+  1120→    setSelectedPlaceholder(null)
+  1121→  }
+  1122→
+  1123→  function handleAddPlaceholder() {
+  1124→    const newPh: Placeholder = {
+  1125→      x: 10,
+  1126→      y: 10 + form.placeholders.length * 5,
+  1127→      width: 35,
+  1128→      height: 25,
+  1129→      borderRadius: 4,
+  1130→    }
+  1131→    setForm((f) => ({
+  1132→      ...f,
+  1133→      layout: 'custom',
+  1134→      placeholders: [...f.placeholders, newPh],
+  1135→    }))
+  1136→    setSelectedPlaceholder(form.placeholders.length)
+  1137→  }
+  1138→
+  1139→  function handleAddQrPlaceholder() {
+  1140→    // PIXEL-SQUARE from the start: a QR code must be square in PIXELS, and percentages
+  1141→    // are relative to the strip canvas, so a square means:
+  1142→    //   widthPct * canvasW === heightPct * canvasH
+  1143→    //   ⇒ heightPct = widthPct * (canvasW / canvasH)
+  1144→    // Example: 1:3 strip (canvasW=173px, canvasH=520px), 20% width
+  1145→    //   ⇒ heightPct = 20 * (173 / 520) ≈ 6.65%  →  20%×173 = 34.6px === 6.65%×520 = 34.6px ✓
+  1146→    // (Note: 15%×15% *percentages* on a 1:3 strip is 3× taller than wide — NOT square.)
+  1147→    const cw = canvasMetricsRef.current.width
+  1148→    const ch = canvasMetricsRef.current.height
+  1149→    const widthPct = QR_PLACEHOLDER_SIZE
+  1150→    const heightPct = ch > 0 ? (widthPct * cw) / ch : widthPct * DEFAULT_STRIP_RATIO
+  1151→    const newPh: Placeholder = {
+  1152→      x: (100 - widthPct) / 2, // centered horizontally
+  1153→      y: Math.max(0, 100 - heightPct - 5), // near the bottom
+  1154→      width: widthPct,
+  1155→      height: heightPct,
+  1156→      borderRadius: 4,
+  1157→      type: 'qr',
+  1158→    }
+  1159→    setForm((f) => ({
+  1160→      ...f,
+  1161→      layout: 'custom',
+  1162→      placeholders: [...f.placeholders, newPh],
+  1163→    }))
+  1164→    setSelectedPlaceholder(form.placeholders.length)
+  1165→  }
+  1166→
+  1167→  function handleRemovePlaceholder(index: number) {
+  1168→    setForm((f) => ({
+  1169→      ...f,
+  1170→      layout: 'custom',
+  1171→      placeholders: f.placeholders.filter((_, i) => i !== index),
+  1172→    }))
+  1173→    setSelectedPlaceholder(null)
+  1174→  }
+  1175→
+  1176→  function handleNextStep() {
+  1177→    if (currentStep === 1) {
+  1178→      if (!form.eventId || !form.name.trim()) {
+  1179→        toast.error('Validation Error', { description: 'Event and Name are required before proceeding.' })
+  1180→        return
+  1181→      }
+  1182→    }
+  1183→    if (currentStep === 2) {
+  1184→      if (uploading) {
+  1185→        toast.error('Please wait', { description: 'An upload is in progress. Please wait for it to complete.' })
+  1186→        return
+  1187→      }
+  1188→    }
+  1189→    setCurrentStep((s) => s + 1)
+  1190→  }
+  1191→
+  1192→  function handleSaveDraft() {
+  1193→    if (!form.eventId || !form.name.trim()) {
+  1194→      toast.error('Validation Error', { description: 'Event and Name are required to save.' })
+  1195→      if (currentStep !== 1) setCurrentStep(1)
+  1196→      return
+  1197→    }
+  1198→    if (isEditing && editingTemplateId) {
+  1199→      updateMutation.mutate({ id: editingTemplateId, data: form })
+  1200→    } else {
+  1201→      createMutation.mutate(form)
+  1202→    }
+  1203→  }
+  1204→
+  1205→  function handleSubmit() {
+  1206→    if (!form.eventId || !form.name.trim()) {
+  1207→      toast.error('Validation Error', { description: 'Event and Name are required.' })
+  1208→      setCurrentStep(1)
+  1209→      return
+  1210→    }
+  1211→    if (isEditing && editingTemplateId) {
+  1212→      updateMutation.mutate({ id: editingTemplateId, data: form })
+  1213→    } else {
+  1214→      createMutation.mutate(form)
+  1215→    }
+  1216→  }
+  1217→
+  1218→  const isPending = createMutation.isPending || updateMutation.isPending
+  1219→
+  1220→  // Real pixel dimensions of the editor canvas (reported by PlaceholderCanvas).
+  1221→  // Used to derive pixel-square percentage pairs when adding a QR placeholder.
+  1222→  // Defaults to the standard 2in × 6in (1:3) strip canvas.
+  1223→  const canvasMetricsRef = useRef<{ width: number; height: number }>({ width: 200, height: 600 })
+  1224→  const handleCanvasMetrics = useCallback((metrics: { width: number; height: number }) => {
+  1225→    canvasMetricsRef.current = metrics
+  1226→  }, [])
+  1227→
+  1228→  // QR placeholder count for the wizard hint (renderer uses only the first QR)
+  1229→  const qrPlaceholderCount = form.placeholders.filter((p) => p.type === 'qr').length
+  1230→  const photoPlaceholderCount = form.placeholders.length - qrPlaceholderCount
+  1231→
+  1232→  // FACILITATOR: show read-only template browser with selection
+  1233→  if (isFacilitatorRole) {
+  1234→    return (
+  1235→      <div className="space-y-6">
+  1236→        {/* Header */}
+  1237→        <div>
+  1238→          <h1 className="text-3xl font-bold tracking-tight">Templates</h1>
+  1239→          <p className="text-muted-foreground">Browse and select photo templates for your events.</p>
+  1240→        </div>
+  1241→
+  1242→        {/* Info banner */}
+  1243→        <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 p-4 flex items-start gap-3">
+  1244→          <Palette className="size-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+  1245→          <div>
+  1246→            <p className="text-sm font-medium text-emerald-800 dark:text-emerald-300">View-Only Access</p>
+  1247→            <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-0.5">
+  1248→              You can browse and use templates created by your organization admin. To create or edit templates, contact your admin.
+  1249→            </p>
+  1250→          </div>
+  1251→        </div>
+  1252→
+  1253→        {/* Filters */}
+  1254→        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+  1255→          <div className="flex items-center gap-2">
+  1256→            <Filter className="size-4 text-muted-foreground" />
+  1257→            <span className="text-sm font-medium text-muted-foreground">Filter:</span>
+  1258→          </div>
+  1259→          <Select value={filterEventId} onValueChange={(val) => { setFilterEventId(val); setPage(1) }}>
+  1260→            <SelectTrigger className="w-full sm:w-[200px]">
+  1261→              <SelectValue placeholder="All Events" />
+  1262→            </SelectTrigger>
+  1263→            <SelectContent>
+  1264→              <SelectItem value="all">All Events</SelectItem>
+  1265→              {events.map((e) => (
+  1266→                <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
+  1267→              ))}
+  1268→            </SelectContent>
+  1269→          </Select>
+  1270→
+  1271→          {filterEventId !== 'all' && (
+  1272→            <Button variant="ghost" size="sm" onClick={() => { setFilterEventId('all'); setPage(1) }} className="gap-1">
+  1273→              <X className="size-3" />
+  1274→              Clear
+  1275→            </Button>
+  1276→          )}
+  1277→        </div>
+  1278→
+  1279→        {/* Templates Grid */}
+  1280→        {isLoading ? (
+  1281→          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+  1282→            {Array.from({ length: 6 }).map((_, i) => (
+  1283→              <Card key={i}>
+  1284→                <CardHeader>
+  1285→                  <Skeleton className="h-5 w-3/4" />
+  1286→                  <Skeleton className="h-4 w-1/2" />
+  1287→                </CardHeader>
+  1288→                <CardContent className="space-y-2">
+  1289→                  <Skeleton className="h-4 w-full" />
+  1290→                  <Skeleton className="h-4 w-2/3" />
+  1291→                </CardContent>
+  1292→              </Card>
+  1293→            ))}
+  1294→          </div>
+  1295→        ) : isError ? (
+  1296→          <Card className="border-destructive/50">
+  1297→            <CardContent className="p-6 flex flex-col items-center gap-3">
+  1298→              <p className="text-sm text-destructive">Failed to load templates.</p>
+  1299→              <Button variant="outline" size="sm" onClick={() => refetchTemplates()}>
+  1300→                Retry
+  1301→              </Button>
+  1302→            </CardContent>
+  1303→          </Card>
+  1304→        ) : templates.length === 0 ? (
+  1305→          <Card>
+  1306→            <CardContent className="flex flex-col items-center justify-center py-12">
+  1307→              <Palette className="size-12 text-emerald-400/60 mb-4" />
+  1308→              <h3 className="text-lg font-medium">No templates found</h3>
+  1309→              <p className="text-sm text-muted-foreground mt-1">
+  1310→                No templates have been created yet. Ask your organization admin to create one.
+  1311→              </p>
+  1312→            </CardContent>
+  1313→          </Card>
+  1314→        ) : (
+  1315→          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+  1316→            {templates.map((template) => (
+  1317→              <Card key={template.id} className={`hover:shadow-md transition-shadow border-l-4 ${template.active ? 'border-l-emerald-500' : 'border-l-gray-400'} overflow-hidden`}>
+  1318→                {/* Preview */}
+  1319→                <div className="px-4 pt-4">
+  1320→                  <MiniTemplatePreview template={template} />
+  1321→                </div>
+  1322→
+  1323→                <CardHeader className="pb-2 pt-3">
+  1324→                  <div className="flex items-start justify-between">
+  1325→                    <div className="space-y-1 min-w-0 flex-1">
+  1326→                      <CardTitle className="text-base truncate">{template.name}</CardTitle>
+  1327→                      <CardDescription className="truncate">{template.event.name}</CardDescription>
+  1328→                    </div>
+  1329→                    <Badge
+  1330→                      variant={template.active ? 'default' : 'secondary'}
+  1331→                      className={`ml-2 shrink-0 gap-1 ${
+  1332→                        template.active
+  1333→                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/20'
+  1334→                          : 'bg-gray-500/15 text-gray-600 dark:text-gray-400 border-gray-500/20'
+  1335→                      }`}
+  1336→                    >
+  1337→                      {template.active ? <CheckCircle2 className="size-3" /> : <XCircle className="size-3" />}
+  1338→                      {template.active ? 'Active' : 'Inactive'}
+  1339→                    </Badge>
+  1340→                  </div>
+  1341→                </CardHeader>
+  1342→
+  1343→                <CardContent className="space-y-3">
+  1344→                  {template.description && (
+  1345→                    <p className="text-sm text-muted-foreground line-clamp-2">{template.description}</p>
+  1346→                  )}
+  1347→                  <div className="flex flex-wrap gap-1.5">
+  1348→                    {template.layout && (
+  1349→                      <Badge variant="outline" className="text-xs gap-1">
+  1350→                        <LayoutGrid className="size-3" />
+  1351→                        {template.layout}
+  1352→                      </Badge>
+  1353→                    )}
+  1354→                    {template.captureMode === 'auto' && (
+  1355→                      <Badge variant="outline" className="text-xs gap-1">
+  1356→                        <Timer className="size-3" />
+  1357→                        Auto {template.captureDelay}s
+  1358→                      </Badge>
+  1359→                    )}
+  1360→                    {template.includeGif && (
+  1361→                      <Badge variant="outline" className="text-xs gap-1">
+  1362→                        <Camera className="size-3" />
+  1363→                        GIF
+  1364→                      </Badge>
+  1365→                    )}
+  1366→                    {template.printAuto && (
+  1367→                      <Badge variant="outline" className="text-xs gap-1">
+  1368→                        <Printer className="size-3" />
+  1369→                        Auto Print
+  1370→                      </Badge>
+  1371→                    )}
+  1372→                    {template.emailAuto && (
+  1373→                      <Badge variant="outline" className="text-xs gap-1">
+  1374→                        <Mail className="size-3" />
+  1375→                        Auto Email
+  1376→                      </Badge>
+  1377→                    )}
+  1378→                  </div>
+  1379→                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
+  1380→                    <span className="text-xs text-muted-foreground">
+  1381→                      {format(new Date(template.createdAt), 'MMM d, yyyy')}
+  1382→                    </span>
+  1383→                    <Button
+  1384→                      size="sm"
+  1385→                      className="gap-1.5 h-8 text-xs bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+  1386→                      onClick={() => {
+  1387→                        const store = useAppStore.getState()
+  1388→                        store.setSelectedTemplateId(template.id)
+  1389→                        store.setCurrentPage('live-display')
+  1390→                        toast.success('Template selected', { description: `Using "${template.name}" — opening Live Display.` })
+  1391→                      }}
+  1392→                    >
+  1393→                      <Camera className="size-3.5" />
+  1394→                      Use Template
+  1395→                    </Button>
+  1396→                  </div>
+  1397→                </CardContent>
+  1398→              </Card>
+  1399→            ))}
+  1400→          </div>
+  1401→        )}
+  1402→
+  1403→        {/* Pagination */}
+  1404→        {totalPages > 1 && (
+  1405→          <div className="flex items-center justify-center gap-2 pt-4">
+  1406→            <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+  1407→              Previous
+  1408→            </Button>
+  1409→            <span className="text-sm text-muted-foreground">
+  1410→              Page {page} of {totalPages}
+  1411→            </span>
+  1412→            <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+  1413→              Next
+  1414→            </Button>
+  1415→          </div>
+  1416→        )}
+  1417→      </div>
+  1418→    )
+  1419→  }
+  1420→
+  1421→  return (
+  1422→    <div className="space-y-6">
+  1423→      {/* Header */}
+  1424→      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+  1425→        <div>
+  1426→          <h1 className="text-3xl font-bold tracking-tight">Templates</h1>
+  1427→          <p className="text-muted-foreground">Design and manage photo templates for your events.</p>
+  1428→        </div>
+  1429→        <Button onClick={openCreate} className="gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white">
+  1430→          <Plus className="size-4" />
+  1431→          Create Template
+  1432→        </Button>
+  1433→      </div>
+  1434→
+  1435→      {/* Filters */}
+  1436→      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+  1437→        <div className="flex items-center gap-2">
+  1438→          <Filter className="size-4 text-muted-foreground" />
+  1439→          <span className="text-sm font-medium text-muted-foreground">Filter:</span>
+  1440→        </div>
+  1441→        <Select value={filterEventId} onValueChange={(val) => { setFilterEventId(val); setPage(1) }}>
+  1442→          <SelectTrigger className="w-full sm:w-[200px]">
+  1443→            <SelectValue placeholder="All Events" />
+  1444→          </SelectTrigger>
+  1445→          <SelectContent>
+  1446→            <SelectItem value="all">All Events</SelectItem>
+  1447→            {events.map((e) => (
+  1448→              <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
+  1449→            ))}
+  1450→          </SelectContent>
+  1451→        </Select>
+  1452→
+  1453→        {filterEventId !== 'all' && (
+  1454→          <Button variant="ghost" size="sm" onClick={() => { setFilterEventId('all'); setPage(1) }} className="gap-1">
+  1455→            <X className="size-3" />
+  1456→            Clear
+  1457→          </Button>
+  1458→        )}
+  1459→      </div>
+  1460→
+  1461→      {/* Templates Grid */}
+  1462→      {isLoading ? (
+  1463→        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+  1464→          {Array.from({ length: 6 }).map((_, i) => (
+  1465→            <Card key={i}>
+  1466→              <CardHeader>
+  1467→                <Skeleton className="h-5 w-3/4" />
+  1468→                <Skeleton className="h-4 w-1/2" />
+  1469→              </CardHeader>
+  1470→              <CardContent className="space-y-2">
+  1471→                <Skeleton className="h-4 w-full" />
+  1472→                <Skeleton className="h-4 w-2/3" />
+  1473→              </CardContent>
+  1474→            </Card>
+  1475→          ))}
+  1476→        </div>
+  1477→      ) : isError ? (
+  1478→        <Card className="border-destructive/50">
+  1479→          <CardContent className="p-6 flex flex-col items-center gap-3">
+  1480→            <p className="text-sm text-destructive">Failed to load templates.</p>
+  1481→            <Button variant="outline" size="sm" onClick={() => refetchTemplates()}>
+  1482→              Retry
+  1483→            </Button>
+  1484→          </CardContent>
+  1485→        </Card>
+  1486→      ) : templates.length === 0 ? (
+  1487→        <Card>
+  1488→          <CardContent className="flex flex-col items-center justify-center py-12">
+  1489→            <Palette className="size-12 text-emerald-400/60 mb-4" />
+  1490→            <h3 className="text-lg font-medium">No templates found</h3>
+  1491→            <p className="text-sm text-muted-foreground mt-1">
+  1492→              Create a template or adjust your filters to see results.
+  1493→            </p>
+  1494→          </CardContent>
+  1495→        </Card>
+  1496→      ) : (
+  1497→        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+  1498→          {templates.map((template) => (
+  1499→            <Card key={template.id} className="hover:shadow-md transition-shadow border-l-4 border-l-emerald-500 overflow-hidden">
+  1500→              {/* Preview */}
+  1501→              <div className="px-4 pt-4">
+  1502→                <MiniTemplatePreview template={template} />
+  1503→              </div>
+  1504→
+  1505→              <CardHeader className="pb-2 pt-3">
+  1506→                <div className="flex items-start justify-between">
+  1507→                  <div className="space-y-1 min-w-0 flex-1">
+  1508→                    <CardTitle className="text-base truncate">{template.name}</CardTitle>
+  1509→                    <CardDescription className="truncate">{template.event.name}</CardDescription>
+  1510→                  </div>
+  1511→                  <Badge
+  1512→                    variant={template.active ? 'default' : 'secondary'}
+  1513→                    className={`ml-2 shrink-0 gap-1 ${
+  1514→                      template.active
+  1515→                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/20'
+  1516→                        : 'bg-gray-500/15 text-gray-600 dark:text-gray-400 border-gray-500/20'
+  1517→                    }`}
+  1518→                  >
+  1519→                    {template.active ? <CheckCircle2 className="size-3" /> : <XCircle className="size-3" />}
+  1520→                    {template.active ? 'Active' : 'Inactive'}
+  1521→                  </Badge>
+  1522→                </div>
+  1523→              </CardHeader>
+  1524→
+  1525→              <CardContent className="space-y-3">
+  1526→                {template.description && (
+  1527→                  <p className="text-sm text-muted-foreground line-clamp-2">{template.description}</p>
+  1528→                )}
+  1529→                <div className="flex flex-wrap gap-1.5">
+  1530→                  {template.layout && (
+  1531→                    <Badge variant="outline" className="text-xs gap-1">
+  1532→                      <LayoutGrid className="size-3" />
+  1533→                      {template.layout}
+  1534→                    </Badge>
+  1535→                  )}
+  1536→                  {template.captureMode === 'auto' && (
+  1537→                    <Badge variant="outline" className="text-xs gap-1">
+  1538→                      <Timer className="size-3" />
+  1539→                      Auto {template.captureDelay}s
+  1540→                    </Badge>
+  1541→                  )}
+  1542→                  {template.includeGif && (
+  1543→                    <Badge variant="outline" className="text-xs gap-1">
+  1544→                      <Camera className="size-3" />
+  1545→                      GIF
+  1546→                    </Badge>
+  1547→                  )}
+  1548→                  {template.printAuto && (
+  1549→                    <Badge variant="outline" className="text-xs gap-1">
+  1550→                      <Printer className="size-3" />
+  1551→                      Auto Print
+  1552→                    </Badge>
+  1553→                  )}
+  1554→                  {template.emailAuto && (
+  1555→                    <Badge variant="outline" className="text-xs gap-1">
+  1556→                      <Mail className="size-3" />
+  1557→                      Auto Email
+  1558→                    </Badge>
+  1559→                  )}
+  1560→                </div>
+  1561→                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
+  1562→                  <span className="text-xs text-muted-foreground">
+  1563→                    {format(new Date(template.createdAt), 'MMM d, yyyy')}
+  1564→                  </span>
+  1565→                  <div className="flex flex-wrap items-center gap-1">
+  1566→                    <Button
+  1567→                      size="sm"
+  1568→                      className="gap-1 h-7 text-xs bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+  1569→                      onClick={() => {
+  1570→                        const store = useAppStore.getState()
+  1571→                        store.setSelectedTemplateId(template.id)
+  1572→                        store.setCurrentPage('live-display')
+  1573→                        toast.success('Template selected', { description: `Using "${template.name}" — opening Live Display.` })
+  1574→                      }}
+  1575→                    >
+  1576→                      <Camera className="size-3" />
+  1577→                      Use
+  1578→                    </Button>
+  1579→                    <Button
+  1580→                      variant="ghost"
+  1581→                      size="sm"
+  1582→                      className="gap-1 h-7 text-xs"
+  1583→                      onClick={() => openEdit(template)}
+  1584→                    >
+  1585→                      <Pencil className="size-3" />
+  1586→                    </Button>
+  1587→                    <Button
+  1588→                      variant="ghost"
+  1589→                      size="sm"
+  1590→                      className="gap-1 h-7 text-xs"
+  1591→                      onClick={() => duplicateMutation.mutate(template)}
+  1592→                      disabled={duplicateMutation.isPending}
+  1593→                    >
+  1594→                      <Copy className="size-3" />
+  1595→                    </Button>
+  1596→                    <Button
+  1597→                      variant="ghost"
+  1598→                      size="sm"
+  1599→                      className="gap-1 h-7 text-xs"
+  1600→                      onClick={() => toggleActiveMutation.mutate({ id: template.id, active: !template.active })}
+  1601→                      disabled={toggleActiveMutation.isPending}
+  1602→                    >
+  1603→                      {template.active ? <XCircle className="size-3" /> : <CheckCircle2 className="size-3" />}
+  1604→                    </Button>
+  1605→                    <Button
+  1606→                      variant="ghost"
+  1607→                      size="sm"
+  1608→                      className="gap-1 h-7 text-xs text-destructive hover:text-destructive"
+  1609→                      onClick={() => { setDeletingTemplateId(template.id); setDeleteDialogOpen(true) }}
+  1610→                    >
+  1611→                      <Trash2 className="size-3" />
+  1612→                    </Button>
+  1613→                  </div>
+  1614→                </div>
+  1615→              </CardContent>
+  1616→            </Card>
+  1617→          ))}
+  1618→        </div>
+  1619→      )}
+  1620→
+  1621→      {/* Pagination */}
+  1622→      {totalPages > 1 && (
+  1623→        <div className="flex items-center justify-center gap-2 pt-4">
+  1624→          <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+  1625→            Previous
+  1626→          </Button>
+  1627→          <span className="text-sm text-muted-foreground">
+  1628→            Page {page} of {totalPages}
+  1629→          </span>
+  1630→          <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+  1631→            Next
+  1632→          </Button>
+  1633→        </div>
+  1634→      )}
+  1635→
+  1636→      {/* Delete Confirmation Dialog */}
+  1637→      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+  1638→        <AlertDialogContent>
+  1639→          <AlertDialogHeader>
+  1640→            <AlertDialogTitle>Delete Template</AlertDialogTitle>
+  1641→            <AlertDialogDescription>
+  1642→              Are you sure you want to delete this template? This action cannot be undone.
+  1643→            </AlertDialogDescription>
+  1644→          </AlertDialogHeader>
+  1645→          <AlertDialogFooter>
+  1646→            <AlertDialogCancel>Cancel</AlertDialogCancel>
+  1647→            <AlertDialogAction
+  1648→              onClick={() => deletingTemplateId && deleteMutation.mutate(deletingTemplateId)}
+  1649→              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+  1650→            >
+  1651→              {deleteMutation.isPending ? 'Deleting...' : 'Delete'}
+  1652→            </AlertDialogAction>
+  1653→          </AlertDialogFooter>
+  1654→        </AlertDialogContent>
+  1655→      </AlertDialog>
+  1656→
+  1657→      {/* Create/Edit Template Dialog */}
+  1658→      <Dialog open={dialogOpen} onOpenChange={(open) => {
+  1659→        if (!open) {
+  1660→          const hasUnsavedData = form.name.trim() !== '' || form.stripImageUrl !== ''
+  1661→          if (hasUnsavedData) {
+  1662→            if (!window.confirm('You have unsaved changes. Are you sure you want to close?')) return
+  1663→          }
+  1664→          closeDialog()
+  1665→        } else {
+  1666→          setDialogOpen(true)
+  1667→        }
+  1668→      }}>
+  1669→        <DialogContent className="sm:max-w-[700px] max-h-[90vh] p-0">
+  1670→          <DialogHeader className="px-6 pt-6 pb-0">
+  1671→            <DialogTitle>{isEditing ? 'Edit Template' : 'Create Template'}</DialogTitle>
+  1672→            <DialogDescription>
+  1673→              {isEditing ? 'Update your photo template design and settings.' : 'Design a new photo template with visual editor.'}
+  1674→            </DialogDescription>
+  1675→          </DialogHeader>
+  1676→
+  1677→          {/* Step Indicator */}
+  1678→          <div className="px-6 pt-4">
+  1679→            <div className="flex items-center gap-2 flex-wrap">
+  1680→              {[
+  1681→                { step: 1, label: 'Basic Info' },
+  1682→                { step: 2, label: 'Strip Design' },
+  1683→                { step: 3, label: 'Layout' },
+  1684→                { step: 4, label: 'Capture' },
+  1685→              ].map((s, i) => (
+  1686→                <div key={s.step} className="flex items-center gap-2">
+  1687→                  <button
+  1688→                    onClick={() => setCurrentStep(s.step)}
+  1689→                    className={`flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full transition-colors ${
+  1690→                      currentStep === s.step
+  1691→                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+  1692→                        : currentStep > s.step
+  1693→                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-500'
+  1694→                        : 'bg-muted text-muted-foreground'
+  1695→                    }`}
+  1696→                  >
+  1697→                    {currentStep > s.step ? (
+  1698→                      <CheckCircle2 className="size-3.5" />
+  1699→                    ) : (
+  1700→                      <span className="size-4 rounded-full border border-current flex items-center justify-center text-[10px]">
+  1701→                        {s.step}
+  1702→                      </span>
+  1703→                    )}
+  1704→                    <span className="hidden sm:inline">{s.label}</span>
+  1705→                  </button>
+  1706→                  {i < 3 && <ChevronRight className="size-3 text-muted-foreground/50" />}
+  1707→                </div>
+  1708→              ))}
+  1709→            </div>
+  1710→          </div>
+  1711→
+  1712→          <ScrollArea className="max-h-[60vh] px-6">
+  1713→            <div className="py-4 space-y-5">
+  1714→              {/* Step 1: Basic Info */}
+  1715→              {currentStep === 1 && (
+  1716→                <div className="space-y-4">
+  1717→                  <div className="grid gap-2">
+  1718→                    <Label>Event *</Label>
+  1719→                    <Select value={form.eventId} onValueChange={(val) => setForm((f) => ({ ...f, eventId: val }))}>
+  1720→                      <SelectTrigger>
+  1721→                        <SelectValue placeholder="Select an event" />
+  1722→                      </SelectTrigger>
+  1723→                      <SelectContent>
+  1724→                        {events.map((e) => (
+  1725→                          <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
+  1726→                        ))}
+  1727→                      </SelectContent>
+  1728→                    </Select>
+  1729→                  </div>
+  1730→                  <div className="grid gap-2">
+  1731→                    <Label htmlFor="tpl-name">Template Name *</Label>
+  1732→                    <Input
+  1733→                      id="tpl-name"
+  1734→                      placeholder="e.g. Graduation 2025 Strip"
+  1735→                      value={form.name}
+  1736→                      onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+  1737→                    />
+  1738→                  </div>
+  1739→                  <div className="grid gap-2">
+  1740→                    <Label htmlFor="tpl-desc">Description</Label>
+  1741→                    <Textarea
+  1742→                      id="tpl-desc"
+  1743→                      placeholder="Brief description of this template..."
+  1744→                      value={form.description}
+  1745→                      onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+  1746→                      rows={2}
+  1747→                    />
+  1748→                  </div>
+  1749→                  <div className="flex items-center justify-between">
+  1750→                    <Label htmlFor="tpl-active">Active</Label>
+  1751→                    <Switch
+  1752→                      id="tpl-active"
+  1753→                      checked={form.active}
+  1754→                      onCheckedChange={(val) => setForm((f) => ({ ...f, active: val }))}
+  1755→                    />
+  1756→                  </div>
+  1757→                </div>
+  1758→              )}
+  1759→
+  1760→              {/* Step 2: Strip Design */}
+  1761→              {currentStep === 2 && (
+  1762→                <div className="space-y-4">
+  1763→                  <div>
+  1764→                    <Label className="text-base font-semibold">Strip Design Image</Label>
+  1765→                    <p className="text-sm text-muted-foreground mt-1">
+  1766→                      Upload the background/frame image for your photo strip. This is the decorative border that photos will be placed on.
+  1767→                    </p>
+  1768→                  </div>
+  1769→
+  1770→                  {form.stripImageUrl ? (
+  1771→                    <div className="space-y-3">
+  1772→                      <div className="relative rounded-lg overflow-hidden border bg-muted/30 flex items-center justify-center p-2">
+  1773→                        <img
+  1774→                          src={form.stripImageUrl}
+  1775→                          alt="Strip design"
+  1776→                          className="max-h-[300px] w-auto h-auto"
+  1777→                          style={{ maxWidth: '100%', objectFit: 'contain' }}
+  1778→                        />
+  1779→                        <Button
+  1780→                          variant="destructive"
+  1781→                          size="sm"
+  1782→                          className="absolute top-2 right-2 gap-1"
+  1783→                          onClick={() => setForm((f) => ({ ...f, stripImageUrl: '' }))}
+  1784→                        >
+  1785→                          <X className="size-3" />
+  1786→                          Remove
+  1787→                        </Button>
+  1788→                      </div>
+  1789→                      <Button
+  1790→                        variant="outline"
+  1791→                        size="sm"
+  1792→                        className="gap-1"
+  1793→                        onClick={() => fileInputRef.current?.click()}
+  1794→                        disabled={uploading}
+  1795→                      >
+  1796→                        <Upload className="size-3" />
+  1797→                        {uploading ? 'Uploading...' : 'Replace Image'}
+  1798→                      </Button>
+  1799→                    </div>
+  1800→                  ) : (
+  1801→                    <div
+  1802→                      className="border-2 border-dashed rounded-lg p-8 text-center cursor-pointer hover:border-emerald-500/50 hover:bg-emerald-500/5 transition-colors"
+  1803→                      onClick={() => fileInputRef.current?.click()}
+  1804→                      onDrop={handleDrop}
+  1805→                      onDragOver={(e) => e.preventDefault()}
+  1806→                    >
+  1807→                      <Upload className="size-10 mx-auto text-muted-foreground/50 mb-3" />
+  1808→                      <p className="text-sm font-medium">Click or drag & drop to upload</p>
+  1809→                      <p className="text-xs text-muted-foreground mt-1">PNG, JPG, WebP up to 10MB</p>
+  1810→                      {uploading && (
+  1811→                        <div className="mt-3">
+  1812→                          <div className="w-32 h-1.5 bg-muted rounded-full mx-auto overflow-hidden">
+  1813→                            <div className="h-full bg-emerald-500 rounded-full animate-pulse" style={{ width: '60%' }} />
+  1814→                          </div>
+  1815→                          <p className="text-xs text-muted-foreground mt-1">Uploading...</p>
+  1816→                        </div>
+  1817→                      )}
+  1818→                    </div>
+  1819→                  )}
+  1820→
+  1821→                  <div className="flex justify-center mt-3">
+  1822→                    <Button
+  1823→                      variant="outline"
+  1824→                      size="sm"
+  1825→                      className="gap-1.5"
+  1826→                      onClick={() => fileInputRef.current?.click()}
+  1827→                      disabled={uploading}
+  1828→                    >
+  1829→                      <Upload className="size-3.5" />
+  1830→                      {uploading ? 'Uploading...' : 'Upload Image'}
+  1831→                    </Button>
+  1832→                  </div>
+  1833→
+  1834→                  <div className="bg-muted/50 rounded-lg p-4 text-sm space-y-2">
+  1835→                    <p className="font-medium flex items-center gap-1.5">
+  1836→                      <ImageIcon className="size-4 text-emerald-600" />
+  1837→                      Tips for strip designs
+  1838→                    </p>
+  1839→                    <ul className="text-muted-foreground text-xs space-y-1 ml-5 list-disc">
+  1840→                      <li>Use a 2:3 aspect ratio for standard photo strips</li>
+  1841→                      <li>Leave space for photo placeholders in your design</li>
+  1842→                      <li>Use transparent PNG if you want overlays</li>
+  1843→                      <li>Common strip size: 600×900px or 1200×1800px</li>
+  1844→                    </ul>
+  1845→                  </div>
+  1846→                </div>
+  1847→              )}
+  1848→
+  1849→              {/* Step 3: Layout & Placeholders */}
+  1850→              {currentStep === 3 && (
+  1851→                <div className="space-y-5">
+  1852→                  <div>
+  1853→                    <Label className="text-base font-semibold">Photo Layout</Label>
+  1854→                    <p className="text-sm text-muted-foreground mt-1">
+  1855→                      Choose a quick layout preset or create a custom arrangement.
+  1856→                    </p>
+  1857→                  </div>
+  1858→
+  1859→                  {/* Layout Presets */}
+  1860→                  <div className="space-y-2">
+  1861→                    <Label className="text-sm font-medium">Quick Presets</Label>
+  1862→                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+  1863→                      {Object.entries(LAYOUT_PRESETS).map(([key, preset]) => (
+  1864→                        <button
+  1865→                          key={key}
+  1866→                          onClick={() => handleLayoutPreset(key)}
+  1867→                          className={`flex flex-col items-center gap-1.5 p-3 rounded-lg border-2 transition-all ${
+  1868→                            form.layout === key
+  1869→                              ? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+  1870→                              : 'border-muted hover:border-emerald-500/50 hover:bg-emerald-500/5'
+  1871→                          }`}
+  1872→                        >
+  1873→                          <LayoutPresetIcon cols={preset.cols} rows={preset.rows} />
+  1874→                          <span className="text-xs font-medium">{preset.label}</span>
+  1875→                        </button>
+  1876→                      ))}
+  1877→                    </div>
+  1878→                  </div>
+  1879→
+  1880→                  {/* Custom placeholder controls */}
+  1881→                  <div className="flex flex-wrap items-center gap-2">
+  1882→                    <Button variant="outline" size="sm" className="gap-1" onClick={handleAddPlaceholder}>
+  1883→                      <Plus className="size-3.5" />
+  1884→                      Add Placeholder
+  1885→                    </Button>
+  1886→                    <Button
+  1887→                      variant="outline"
+  1888→                      size="sm"
+  1889→                      className="gap-1 border-purple-500/50 text-purple-700 dark:text-purple-400 hover:bg-purple-500/10 hover:text-purple-700 dark:hover:text-purple-300"
+  1890→                      onClick={handleAddQrPlaceholder}
+  1891→                    >
+  1892→                      <QrCode className="size-3.5" />
+  1893→                      Add QR Placeholder
+  1894→                    </Button>
+  1895→                    {selectedPlaceholder !== null && (
+  1896→                      <Button
+  1897→                        variant="outline"
+  1898→                        size="sm"
+  1899→                        className="gap-1 text-destructive hover:text-destructive"
+  1900→                        onClick={() => handleRemovePlaceholder(selectedPlaceholder)}
+  1901→                      >
+  1902→                        <Trash2 className="size-3.5" />
+  1903→                        Remove #{selectedPlaceholder + 1}
+  1904→                      </Button>
+  1905→                    )}
+  1906→                    {photoPlaceholderCount > 0 && (
+  1907→                      <Badge variant="secondary" className="gap-1">
+  1908→                        {photoPlaceholderCount} photo slot{photoPlaceholderCount !== 1 ? 's' : ''}
+  1909→                      </Badge>
+  1910→                    )}
+  1911→                    {qrPlaceholderCount > 0 && (
+  1912→                      <Badge
+  1913→                        variant="secondary"
+  1914→                        className="gap-1 border-purple-500/40 bg-purple-500/10 text-purple-700 dark:text-purple-400"
+  1915→                      >
+  1916→                        <QrCode className="size-3" />
+  1917→                        {qrPlaceholderCount} QR{qrPlaceholderCount !== 1 ? 's' : ''}
+  1918→                      </Badge>
+  1919→                    )}
+  1920→                    {qrPlaceholderCount > 1 && (
+  1921→                      <span className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1">
+  1922→                        <QrCode className="size-3 shrink-0" />
+  1923→                        Only the first QR placeholder is used
+  1924→                      </span>
+  1925→                    )}
+  1926→                    {form.layout && (
+  1927→                      <Badge variant="outline" className="gap-1">
+  1928→                        <LayoutGrid className="size-3" />
+  1929→                        {form.layout}
+  1930→                      </Badge>
+  1931→                    )}
+  1932→                  </div>
+  1933→
+  1934→                  {/* QR explainer */}
+  1935→                  <div className="rounded-lg border border-purple-500/30 bg-purple-500/5 p-3 flex items-start gap-2">
+  1936→                    <QrCode className="size-4 text-purple-600 dark:text-purple-400 shrink-0 mt-0.5" />
+  1937→                    <p className="text-xs text-muted-foreground">
+  1938→                      Guests scan the QR to open the digital copy of their photostrip. The link expires after the admin-set duration (see Settings).
+  1939→                      QR slots are locked to a square aspect ratio (1:1) so the QR code renders without distortion or padding.
+  1940→                    </p>
+  1941→                  </div>
+  1942→
+  1943→                  {/* Visual Canvas */}
+  1944→                  <div className="space-y-2">
+  1945→                    <Label className="text-sm font-medium flex items-center gap-1.5">
+  1946→                      <Move className="size-4" />
+  1947→                      Visual Editor
+  1948→                      <span className="text-xs font-normal text-muted-foreground">— drag to move, corners to resize</span>
+  1949→                    </Label>
+  1950→                    <PlaceholderCanvas
+  1951→                      stripImageUrl={form.stripImageUrl}
+  1952→                      placeholders={form.placeholders}
+  1953→                      selectedPlaceholder={selectedPlaceholder}
+  1954→                      onSelectPlaceholder={setSelectedPlaceholder}
+  1955→                      onUpdatePlaceholders={(newPlaceholders) => setForm((f) => ({ ...f, placeholders: newPlaceholders }))}
+  1956→                      onCanvasMetrics={handleCanvasMetrics}
+  1957→                    />
+  1958→                  </div>
+  1959→
+  1960→                  {/* Selected placeholder properties */}
+  1961→                  {selectedPlaceholder !== null && form.placeholders[selectedPlaceholder] && (
+  1962→                    <div className="bg-muted/50 rounded-lg p-4 space-y-3">
+  1963→                      <div className="flex items-center flex-wrap gap-2">
+  1964→                        <Label className="text-sm font-medium">Placeholder #{selectedPlaceholder + 1} Properties</Label>
+  1965→                        {form.placeholders[selectedPlaceholder].type === 'qr' ? (
+  1966→                          <Badge
+  1967→                            variant="outline"
+  1968→                            className="gap-1 border-purple-500/40 bg-purple-500/10 text-purple-700 dark:text-purple-400"
+  1969→                          >
+  1970→                            <QrCode className="size-3" />
+  1971→                            QR — digital copy link
+  1972→                          </Badge>
+  1973→                        ) : (
+  1974→                          <Badge variant="outline" className="gap-1">
+  1975→                            Photo slot
+  1976→                          </Badge>
+  1977→                        )}
+  1978→                      </div>
+  1979→                      <div className="grid grid-cols-2 gap-3">
+  1980→                        <div className="space-y-1">
+  1981→                          <Label className="text-xs text-muted-foreground">X Position (%)</Label>
+  1982→                          <Input
+  1983→                            type="number"
+  1984→                            min={0}
+  1985→                            max={100}
+  1986→                            value={Math.round(form.placeholders[selectedPlaceholder].x)}
+  1987→                            onChange={(e) => {
+  1988→                              const val = parseFloat(e.target.value) || 0
+  1989→                              const updated = [...form.placeholders]
+  1990→                              updated[selectedPlaceholder] = { ...updated[selectedPlaceholder], x: Math.max(0, Math.min(100, val)) }
+  1991→                              setForm((f) => ({ ...f, placeholders: updated }))
+  1992→                            }}
+  1993→                          />
+  1994→                        </div>
+  1995→                        <div className="space-y-1">
+  1996→                          <Label className="text-xs text-muted-foreground">Y Position (%)</Label>
+  1997→                          <Input
+  1998→                            type="number"
+  1999→                            min={0}
+  2000→                            max={100}
+
+[showing lines 1-2000 of 2269; use offset=2001 with limit to continue reading]

@@ -1,0 +1,802 @@
+     1→     1→'use client'
+     2→     2→
+     3→     3→import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+     4→     4→import { AnimatePresence, motion } from 'framer-motion'
+     5→     5→import { Button } from '@/components/ui/button'
+     6→     6→import { Input } from '@/components/ui/input'
+     7→     7→import {
+     8→     8→  Dialog,
+     9→     9→  DialogContent,
+    10→    10→  DialogHeader,
+    11→    11→  DialogTitle,
+    12→    12→  DialogDescription,
+    13→    13→} from '@/components/ui/dialog'
+    14→    14→import {
+    15→    15→  Camera,
+    16→    16→  CameraOff,
+    17→    17→  Upload,
+    18→    18→  X,
+    19→    19→  Sparkles,
+    20→    20→  Download,
+    21→    21→  Trash2,
+    22→    22→  Timer,
+    23→    23→  Maximize2,
+    24→    24→  Minimize2,
+    25→    25→  ImagePlus,
+    26→    26→  RotateCcw,
+    27→    27→  ArrowLeft,
+    28→    28→  Radio,
+    29→    29→  AlertCircle,
+    30→    30→  LayoutTemplate,
+    31→    31→  Play,
+    32→    32→  Square,
+    33→    33→  Mail,
+    34→    34→  Printer,
+    35→    35→  RefreshCw,
+    36→    36→  Video,
+    37→    37→  Send,
+    38→    38→  Check,
+    39→    39→  Ban,
+    40→    40→  QrCode,
+    41→    41→  Copy,
+    42→    42→  Loader2,
+    43→    43→  CircleCheck,
+    44→    44→} from 'lucide-react'
+    45→    45→import QRCodeLib from 'qrcode'
+    46→    46→import { toast } from 'sonner'
+    47→    47→import { useQuery } from '@tanstack/react-query'
+    48→    48→import { useAppStore } from '@/lib/store'
+    49→    49→import {
+    50→    50→  AlertDialog,
+    51→    51→  AlertDialogAction,
+    52→    52→  AlertDialogCancel,
+    53→    53→  AlertDialogContent,
+    54→    54→  AlertDialogDescription,
+    55→    55→  AlertDialogFooter,
+    56→    56→  AlertDialogHeader,
+    57→    57→  AlertDialogTitle,
+    58→    58→} from '@/components/ui/alert-dialog'
+    59→    59→import {
+    60→    60→  parsePlaceholders,
+    61→    61→  buildComposite,
+    62→    62→  toJpegDataUrl,
+    63→    63→  appendQrFooter,
+    64→    64→  getQrPlaceholder,
+    65→    65→  type PlaceholderDef,
+    66→    66→} from '@/lib/composite'
+    67→    67→import {
+    68→    68→  createMirrorCanvasStream,
+    69→    69→  createReversedClipUrl,
+    70→    70→  createPingPongPlayer,
+    71→    71→  downloadBlob,
+    72→    72→  makeBoomerangFilename,
+    73→    73→  buildPrintHtml,
+    74→    74→  printViaHiddenIframe,
+    75→    75→  loadPrintPrefs,
+    76→    76→  savePrintPrefs,
+    77→    77→  DEFAULT_PRINT_OPTIONS,
+    78→    78→  PRINT_MEDIA_LABELS,
+    79→    79→  type PrintOptions,
+    80→    80→  type PrintMediaSize,
+    81→    81→} from '@/lib/boomerang'
+    82→    82→import {
+    83→    83→  Select,
+    84→    84→  SelectContent,
+    85→    85→  SelectItem,
+    86→    86→  SelectTrigger,
+    87→    87→  SelectValue,
+    88→    88→} from '@/components/ui/select'
+    89→    89→
+    90→    90→/* ------------------------------------------------------------------ */
+    91→    91→/*  Types                                                              */
+    92→    92→/* ------------------------------------------------------------------ */
+    93→    93→
+    94→    94→type BackgroundType = 'none' | 'blur' | 'color' | 'gradient' | 'custom'
+    95→    95→
+    96→    96→interface BackgroundOption {
+    97→    97→  id: string
+    98→    98→  type: BackgroundType
+    99→    99→  label: string
+   100→   100→  value: string
+   101→   101→  preview: string
+   102→   102→}
+   103→   103→
+   104→   104→interface CapturedPhoto {
+   105→   105→  id: string
+   106→   106→  dataUrl: string
+   107→   107→  timestamp: number
+   108→   108→}
+   109→   109→
+   110→   110→interface TemplateData {
+   111→   111→  id: string
+   112→   112→  name: string
+   113→   113→  description?: string | null
+   114→   114→  stripImageUrl?: string | null
+   115→   115→  frameUrl?: string | null
+   116→   116→  overlayUrl?: string | null
+   117→   117→  placeholders?: string | null
+   118→   118→  layout?: string | null
+   119→   119→  captureMode?: string | null
+   120→   120→  captureDelay?: number | null
+   121→   121→  includeGif?: boolean
+   122→   122→  printAuto?: boolean
+   123→   123→  emailAuto?: boolean
+   124→   124→  qrCode?: boolean
+   125→   125→  active?: boolean
+   126→   126→  event?: { id: string; name: string }
+   127→   127→}
+   128→   128→
+   129→   129→/* ------------------------------------------------------------------ */
+   130→   130→/*  Built-in backgrounds                                               */
+   131→   131→/* ------------------------------------------------------------------ */
+   132→   132→
+   133→   133→const BUILT_IN_BACKGROUNDS: BackgroundOption[] = [
+   134→   134→  { id: 'none', type: 'none', label: 'Original', value: '', preview: 'bg-stone-600' },
+   135→   135→  { id: 'blur', type: 'blur', label: 'Blur', value: '', preview: 'bg-stone-500 blur-sm' },
+   136→   136→  { id: 'color-emerald', type: 'color', label: 'Emerald', value: '#065f46', preview: 'bg-emerald-700' },
+   137→   137→  { id: 'color-navy', type: 'color', label: 'Navy', value: '#1e3a5f', preview: 'bg-blue-900' },
+   138→   138→  { id: 'color-burgundy', type: 'color', label: 'Burgundy', value: '#7f1d1d', preview: 'bg-red-900' },
+   139→   139→  { id: 'color-charcoal', type: 'color', label: 'Charcoal', value: '#1c1917', preview: 'bg-stone-900' },
+   140→   140→  { id: 'color-ivory', type: 'color', label: 'Ivory', value: '#fefce8', preview: 'bg-yellow-50' },
+   141→   141→  { id: 'grad-sunset', type: 'gradient', label: 'Sunset', value: 'linear-gradient(135deg, #92400e 0%, #dc2626 100%)', preview: 'bg-gradient-to-br from-amber-800 to-red-700' },
+   142→   142→  { id: 'grad-ocean', type: 'gradient', label: 'Ocean', value: 'linear-gradient(135deg, #0e7490 0%, #1e40af 100%)', preview: 'bg-gradient-to-br from-cyan-700 to-blue-900' },
+   143→   143→  { id: 'grad-forest', type: 'gradient', label: 'Forest', value: 'linear-gradient(135deg, #065f46 0%, #1a2e05 100%)', preview: 'bg-gradient-to-br from-emerald-800 to-lime-950' },
+   144→   144→  { id: 'grad-royal', type: 'gradient', label: 'Royal', value: 'linear-gradient(135deg, #581c87 0%, #831843 100%)', preview: 'bg-gradient-to-br from-purple-900 to-pink-900' },
+   145→   145→  { id: 'grad-gold', type: 'gradient', label: 'Gold', value: 'linear-gradient(135deg, #92400e 0%, #ca8a04 100%)', preview: 'bg-gradient-to-br from-amber-800 to-yellow-600' },
+   146→   146→]
+   147→   147→
+   148→   148→/* ------------------------------------------------------------------ */
+   149→   149→/*  Constants                                                          */
+   150→   150→/* ------------------------------------------------------------------ */
+   151→   151→
+   152→   152→const DEFAULT_VIDEO_WIDTH = 1280
+   153→   153→const DEFAULT_VIDEO_HEIGHT = 720
+   154→   154→
+   155→   155→/* ------------------------------------------------------------------ */
+   156→   156→/*  Main Component — Photo Booth Kiosk                                 */
+   157→   157→/*  Strategy: VIDEO is always the primary display.                     */
+   158→   158→/*  Canvas overlays ONLY when virtual background is active.            */
+   159→   159→/* ------------------------------------------------------------------ */
+   160→   160→
+   161→   161→export default function LiveDisplay() {
+   162→   162→  const { setCurrentPage, activeSession, setActiveSession, selectedEventId } = useAppStore()
+   163→   163→
+   164→   164→  // ── Camera state ──
+   165→   165→  const [cameraActive, setCameraActive] = useState(false)
+   166→   166→  const [cameraError, setCameraError] = useState<string | null>(null)
+   167→   167→  const [capturing, setCapturing] = useState(false)
+   168→   168→  const [modelLoading, setModelLoading] = useState(false)
+   169→   169→  const [segmentationReady, setSegmentationReady] = useState(false)
+   170→   170→  const [segmentationError, setSegmentationError] = useState(false)
+   171→   171→  const [segmentationMaskFailed, setSegmentationMaskFailed] = useState(false)
+   172→   172→
+   173→   173→  // ── Background state ──
+   174→   174→  const [selectedBg, setSelectedBg] = useState<string>('none')
+   175→   175→  const [customBackgrounds, setCustomBackgrounds] = useState<BackgroundOption[]>([])
+   176→   176→
+   177→   177→  // ── Photo booth state ──
+   178→   178→  const [capturedPhotos, setCapturedPhotos] = useState<CapturedPhoto[]>([])
+   179→   179→  const [showGallery, setShowGallery] = useState(false)
+   180→   180→  const [selectedPhoto, setSelectedPhoto] = useState<CapturedPhoto | null>(null)
+   181→   181→  const [countdown, setCountdown] = useState<number | null>(null)
+   182→   182→  const [isFullscreen, setIsFullscreen] = useState(false)
+   183→   183→  const [mirrorVideo, setMirrorVideo] = useState(true)
+   184→   184→  const [timerMode, setTimerMode] = useState<0 | 3 | 5 | 10>(0)
+   185→   185→
+   186→   186→  // ── Template state ──
+   187→   187→  const [selectedTemplate, setSelectedTemplate] = useState<TemplateData | null>(null)
+   188→   188→  const [templatePhotos, setTemplatePhotos] = useState<string[]>([]) // dataUrls for template placeholder slots
+   189→   189→  const [autoCapturing, setAutoCapturing] = useState(false)
+   190→   190→  const [autoCaptureCancelled, setAutoCaptureCancelled] = useState(false)
+   191→   191→  const [compositeImage, setCompositeImage] = useState<string | null>(null)
+   192→   192→  const [showComposite, setShowComposite] = useState(false)
+   193→   193→  const [boomerangBlob, setBoomerangBlob] = useState<Blob | null>(null)
+   194→   194→  const [boomerangUrl, setBoomerangUrl] = useState<string | null>(null)
+   195→   195→  const [boomerangReversedUrl, setBoomerangReversedUrl] = useState<string | null>(null)
+   196→   196→  const [boomerangReversing, setBoomerangReversing] = useState(false)
+   197→   197→  const [recordingBoomerang, setRecordingBoomerang] = useState(false)
+   198→   198→  const [guestEmail, setGuestEmail] = useState('')
+   199→   199→  const [showEmailInput, setShowEmailInput] = useState(false)
+   200→   200→  const [sendingEmail, setSendingEmail] = useState(false)
+   201→   201→  const [printingPhoto, setPrintingPhoto] = useState(false)
+   202→   202→  const [autoCaptureStep, setAutoCaptureStep] = useState(0)
+   203→   203→  const [autoCaptureTotal, setAutoCaptureTotal] = useState(0)
+   204→   204→  const [showTemplateModal, setShowTemplateModal] = useState(false)
+   205→   205→
+   206→   206→  // ── QR digital-copy share state ──
+   207→   207→  const [shareInfo, setShareInfo] = useState<{ token: string; shareUrl: string; expiresAt: string | null } | null>(null)
+   208→   208→  const [shareQrDataUrl, setShareQrDataUrl] = useState<string | null>(null)
+   209→   209→  const [creatingShare, setCreatingShare] = useState(false)
+   210→   210→
+   211→   211→  // ── Finish Session state ──
+   212→   212→  const [finishingSession, setFinishingSession] = useState(false)
+   213→   213→  const [showFinishConfirm, setShowFinishConfirm] = useState(false)
+   214→   214→
+   215→   215→  // ── Print options state (media size + copies; remembered per template) ──
+   216→   216→  const [showPrintOptions, setShowPrintOptions] = useState(false)
+   217→   217→  const [printMedia, setPrintMedia] = useState<PrintMediaSize>(DEFAULT_PRINT_OPTIONS.media)
+   218→   218→  const [printCopies, setPrintCopies] = useState<number>(DEFAULT_PRINT_OPTIONS.copies)
+   219→   219→
+   220→   220→  const allBackgrounds = useMemo(
+   221→   221→    () => [...BUILT_IN_BACKGROUNDS, ...customBackgrounds],
+   222→   222→    [customBackgrounds]
+   223→   223→  )
+   224→   224→
+   225→   225→  // ── Derived: is a virtual background active? ──
+   226→   226→  const currentBg = allBackgrounds.find((b) => b.id === selectedBg)
+   227→   227→  const isVirtualBgActive = currentBg && currentBg.type !== 'none'
+   228→   228→
+   229→   229→  // ── Template derived values ──
+   230→   230→  const templatePlaceholders = useMemo(
+   231→   231→    () => parsePlaceholders(selectedTemplate?.placeholders ?? null),
+   232→   232→    [selectedTemplate?.placeholders]
+   233→   233→  )
+   234→   234→  // QR-type placeholders do NOT consume captured photos — only photo-type slots do.
+   235→   235→  const photoPlaceholders = useMemo(
+   236→   236→    () => templatePlaceholders.filter((p) => p.type !== 'qr'),
+   237→   237→    [templatePlaceholders]
+   238→   238→  )
+   239→   239→  const hasQrPlaceholder = useMemo(
+   240→   240→    () => getQrPlaceholder(templatePlaceholders) !== null,
+   241→   241→    [templatePlaceholders]
+   242→   242→  )
+   243→   243→  const isAutoCapture = selectedTemplate?.captureMode === 'auto'
+   244→   244→  const captureDelay = selectedTemplate?.captureDelay ?? 3
+   245→   245→  const allSlotsFilled = selectedTemplate
+   246→   246→    ? photoPlaceholders.length > 0 && templatePhotos.length >= photoPlaceholders.length
+   247→   247→    : false
+   248→   248→
+   249→   249→  // ── Fetch templates ──
+   250→   250→  const { data: templatesData } = useQuery({
+   251→   251→    queryKey: ['templates-live'],
+   252→   252→    queryFn: async () => {
+   253→   253→      const res = await fetch('/api/templates?limit=100')
+   254→   254→      if (!res.ok) throw new Error('Failed to fetch templates')
+   255→   255→      const json = await res.json()
+   256→   256→      return json.data ?? json
+   257→   257→    },
+   258→   258→    staleTime: 30000,
+   259→   259→  })
+   260→   260→
+   261→   261→  const templates: TemplateData[] = useMemo(() => {
+   262→   262→    if (!templatesData) return []
+   263→   263→    if (Array.isArray(templatesData)) return templatesData.filter((t: TemplateData) => t.active !== false)
+   264→   264→    return []
+   265→   265→  }, [templatesData])
+   266→   266→
+   267→   267→  // ── Auto-select template from store (set by Templates page "Use Template" button) ──
+   268→   268→  const selectedTemplateIdFromStore = useAppStore((s) => s.selectedTemplateId)
+   269→   269→  const setSelectedTemplateIdInStore = useAppStore((s) => s.setSelectedTemplateId)
+   270→   270→  useEffect(() => {
+   271→   271→    if (selectedTemplateIdFromStore && templates.length > 0 && !selectedTemplate) {
+   272→   272→      const found = templates.find((t) => t.id === selectedTemplateIdFromStore)
+   273→   273→      if (found) {
+   274→   274→        setSelectedTemplate(found)
+   275→   275→        setTemplatePhotos([])
+   276→   276→        setShowComposite(false)
+   277→   277→        setCompositeImage(null)
+   278→   278→        toast.success('Template loaded', { description: `Using "${found.name}"` })
+   279→   279→      }
+   280→   280→      // Clear the store so it doesn't re-apply on every re-render
+   281→   281→      setSelectedTemplateIdInStore(null)
+   282→   282→    }
+   283→   283→  }, [selectedTemplateIdFromStore, templates, selectedTemplate])
+   284→   284→
+   285→   285→  // ── Auto-populate guest email from active session ──
+   286→   286→  useEffect(() => {
+   287→   287→    if (activeSession?.guestEmail && !guestEmail) {
+   288→   288→      setGuestEmail(activeSession.guestEmail)
+   289→   289→    }
+   290→   290→  }, [activeSession?.guestEmail])
+   291→   291→
+   292→   292→  // ── Load remembered print prefs whenever the template (or free mode) changes ──
+   293→   293→  useEffect(() => {
+   294→   294→    const prefs = loadPrintPrefs(selectedTemplate?.id ?? null)
+   295→   295→    setPrintMedia(prefs.media)
+   296→   296→    setPrintCopies(prefs.copies)
+   297→   297→    setShowPrintOptions(false)
+   298→   298→  }, [selectedTemplate?.id])
+   299→   299→
+   300→   300→  // ── Refs ──
+   301→   301→  const videoRef = useRef<HTMLVideoElement>(null)
+   302→   302→  const canvasRef = useRef<HTMLCanvasElement>(null)
+   303→   303→  const maskCanvasRef = useRef<HTMLCanvasElement | null>(null)
+   304→   304→  const personCanvasRef = useRef<HTMLCanvasElement | null>(null)
+   305→   305→  const streamRef = useRef<MediaStream | null>(null)
+   306→   306→  const bgImageRef = useRef<HTMLImageElement | null>(null)
+   307→   307→  const animFrameRef = useRef<number>(0)
+   308→   308→  const segmenterRef = useRef<any>(null)
+   309→   309→  const fileInputRef = useRef<HTMLInputElement>(null)
+   310→   310→  const lastSegmentTimeRef = useRef<number>(0)
+   311→   311→  const cameraActiveRef = useRef<boolean>(false)
+   312→   312→  const canvasSizeRef = useRef<{ w: number; h: number }>({
+   313→   313→    w: DEFAULT_VIDEO_WIDTH,
+   314→   314→    h: DEFAULT_VIDEO_HEIGHT,
+   315→   315→  })
+   316→   316→  const selectedBgRef = useRef<string>(selectedBg)
+   317→   317→  const allBackgroundsRef = useRef<BackgroundOption[]>(allBackgrounds)
+   318→   318→  const mirrorVideoRef = useRef<boolean>(mirrorVideo)
+   319→   319→  const isVirtualBgActiveRef = useRef<boolean>(false)
+   320→   320→  const containerRef = useRef<HTMLDivElement>(null)
+   321→   321→  const maskFailCountRef = useRef(0)
+   322→   322→  const segmentationMaskFailedRef = useRef(false)
+   323→   323→  const autoCaptureCancelledRef = useRef(false)
+   324→   324→  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+   325→   325→  const recordedChunksRef = useRef<Blob[]>([])
+   326→   326→  const compositeCanvasRef = useRef<HTMLCanvasElement | null>(null)
+   327→   327→  const boomerangDiscardRef = useRef(false)
+   328→   328→  const boomerangTokenRef = useRef(0)
+   329→   329→  const pingPongVideoARef = useRef<HTMLVideoElement>(null)
+   330→   330→  const pingPongVideoBRef = useRef<HTMLVideoElement>(null)
+   331→   331→
+   332→   332→  // ── Keep refs in sync ──
+   333→   333→  useEffect(() => { cameraActiveRef.current = cameraActive }, [cameraActive])
+   334→   334→  useEffect(() => { selectedBgRef.current = selectedBg }, [selectedBg])
+   335→   335→  useEffect(() => { allBackgroundsRef.current = allBackgrounds }, [allBackgrounds])
+   336→   336→  useEffect(() => { mirrorVideoRef.current = mirrorVideo }, [mirrorVideo])
+   337→   337→  useEffect(() => { isVirtualBgActiveRef.current = !!isVirtualBgActive }, [isVirtualBgActive])
+   338→   338→  useEffect(() => { autoCaptureCancelledRef.current = autoCaptureCancelled }, [autoCaptureCancelled])
+   339→   339→
+   340→   340→  // ── Initialize MediaPipe segmentation ──
+   341→   341→  useEffect(() => {
+   342→   342→    let cancelled = false
+   343→   343→
+   344→   344→    async function initSegmentation() {
+   345→   345→      try {
+   346→   346→        setModelLoading(true)
+   347→   347→        setSegmentationError(false)
+   348→   348→
+   349→   349→        const visionModule = await import('@mediapipe/tasks-vision')
+   350→   350→        const { FilesetResolver, ImageSegmenter } = visionModule
+   351→   351→
+   352→   352→        if (cancelled) return
+   353→   353→
+   354→   354→        const vision = await FilesetResolver.forVisionTasks(
+   355→   355→          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm'
+   356→   356→        )
+   357→   357→
+   358→   358→        if (cancelled) return
+   359→   359→
+   360→   360→        let segmenter
+   361→   361→        try {
+   362→   362→          segmenter = await ImageSegmenter.createFromOptions(vision, {
+   363→   363→            baseOptions: {
+   364→   364→              modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',
+   365→   365→              delegate: 'GPU',
+   366→   366→            },
+   367→   367→            runningMode: 'VIDEO',
+   368→   368→            outputCategoryMask: true,
+   369→   369→            outputConfidenceMasks: false,
+   370→   370→          })
+   371→   371→        } catch {
+   372→   372→          if (cancelled) return
+   373→   373→          segmenter = await ImageSegmenter.createFromOptions(vision, {
+   374→   374→            baseOptions: {
+   375→   375→              modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite',
+   376→   376→              delegate: 'CPU',
+   377→   377→            },
+   378→   378→            runningMode: 'VIDEO',
+   379→   379→            outputCategoryMask: true,
+   380→   380→            outputConfidenceMasks: false,
+   381→   381→          })
+   382→   382→        }
+   383→   383→
+   384→   384→        if (cancelled) {
+   385→   385→          segmenter.close()
+   386→   386→          return
+   387→   387→        }
+   388→   388→
+   389→   389→        segmenterRef.current = segmenter
+   390→   390→        setSegmentationReady(true)
+   391→   391→        setSegmentationError(false)
+   392→   392→        setModelLoading(false)
+   393→   393→      } catch (err) {
+   394→   394→        console.warn('Segmentation init failed:', err)
+   395→   395→        if (!cancelled) {
+   396→   396→          setModelLoading(false)
+   397→   397→          setSegmentationReady(false)
+   398→   398→          setSegmentationError(true)
+   399→   399→        }
+   400→   400→      }
+   401→   401→    }
+   402→   402→
+   403→   403→    initSegmentation()
+   404→   404→
+   405→   405→    return () => {
+   406→   406→      cancelled = true
+   407→   407→      if (segmenterRef.current) {
+   408→   408→        try { segmenterRef.current.close() } catch { /* ignore */ }
+   409→   409→        segmenterRef.current = null
+   410→   410→      }
+   411→   411→    }
+   412→   412→  }, [])
+   413→   413→
+   414→   414→  // ── Load background image + reset mask state when BG changes ──
+   415→   415→  useEffect(() => {
+   416→   416→    maskFailCountRef.current = 0
+   417→   417→    segmentationMaskFailedRef.current = false
+   418→   418→    setSegmentationMaskFailed(false)
+   419→   419→    maskCanvasRef.current = null
+   420→   420→
+   421→   421→    const bg = allBackgrounds.find((b) => b.id === selectedBg)
+   422→   422→    if (bg?.type === 'custom') {
+   423→   423→      const img = new Image()
+   424→   424→      img.crossOrigin = 'anonymous'
+   425→   425→      img.src = bg.value
+   426→   426→      img.onload = () => { bgImageRef.current = img }
+   427→   427→      img.onerror = () => { bgImageRef.current = null }
+   428→   428→    } else {
+   429→   429→      bgImageRef.current = null
+   430→   430→    }
+   431→   431→  }, [selectedBg, allBackgrounds])
+   432→   432→
+   433→   433→  // ── Ensure offscreen canvases ──
+   434→   434→  const ensureOffscreenCanvas = useCallback(
+   435→   435→    (ref: React.MutableRefObject<HTMLCanvasElement | null>) => {
+   436→   436→      const { w, h } = canvasSizeRef.current
+   437→   437→      if (!ref.current || ref.current.width !== w || ref.current.height !== h) {
+   438→   438→        const c = document.createElement('canvas')
+   439→   439→        c.width = w
+   440→   440→        c.height = h
+   441→   441→        ref.current = c
+   442→   442→      }
+   443→   443→      return ref.current
+   444→   444→    },
+   445→   445→    []
+   446→   446→  )
+   447→   447→
+   448→   448→  // ── Draw background ──
+   449→   449→  const drawBackground = useCallback(
+   450→   450→    (ctx: CanvasRenderingContext2D, width: number, height: number) => {
+   451→   451→      const bg = allBackgroundsRef.current.find((b) => b.id === selectedBgRef.current)
+   452→   452→      if (!bg || bg.type === 'none') {
+   453→   453→        ctx.fillStyle = '#0c0a09'
+   454→   454→        ctx.fillRect(0, 0, width, height)
+   455→   455→        return
+   456→   456→      }
+   457→   457→
+   458→   458→      if (bg.type === 'blur') {
+   459→   459→        ctx.save()
+   460→   460→        ctx.filter = 'blur(16px) brightness(0.7)'
+   461→   461→        if (videoRef.current && videoRef.current.readyState >= 2) {
+   462→   462→          if (mirrorVideoRef.current) {
+   463→   463→            ctx.translate(width, 0)
+   464→   464→            ctx.scale(-1, 1)
+   465→   465→          }
+   466→   466→          ctx.drawImage(videoRef.current, 0, 0, width, height)
+   467→   467→        }
+   468→   468→        ctx.filter = 'none'
+   469→   469→        ctx.restore()
+   470→   470→      } else if (bg.type === 'color') {
+   471→   471→        ctx.fillStyle = bg.value
+   472→   472→        ctx.fillRect(0, 0, width, height)
+   473→   473→      } else if (bg.type === 'gradient') {
+   474→   474→        const colors = bg.value.match(/#[0-9a-fA-F]{6}/g)
+   475→   475→        if (colors && colors.length >= 2) {
+   476→   476→          const g = ctx.createLinearGradient(0, 0, width, height)
+   477→   477→          const step = 1 / (colors.length - 1)
+   478→   478→          colors.forEach((c: string, i: number) => {
+   479→   479→            g.addColorStop(Math.min(i * step, 1), c)
+   480→   480→          })
+   481→   481→          ctx.fillStyle = g
+   482→   482→        } else {
+   483→   483→          ctx.fillStyle = '#1c1917'
+   484→   484→        }
+   485→   485→        ctx.fillRect(0, 0, width, height)
+   486→   486→      } else if (bg.type === 'custom' && bgImageRef.current) {
+   487→   487→        const img = bgImageRef.current
+   488→   488→        const imgAspect = img.width / img.height
+   489→   489→        const canvasAspect = width / height
+   490→   490→        let drawW: number, drawH: number, drawX: number, drawY: number
+   491→   491→        if (imgAspect > canvasAspect) {
+   492→   492→          drawH = height
+   493→   493→          drawW = height * imgAspect
+   494→   494→          drawX = (width - drawW) / 2
+   495→   495→          drawY = 0
+   496→   496→        } else {
+   497→   497→          drawW = width
+   498→   498→          drawH = width / imgAspect
+   499→   499→          drawX = 0
+   500→   500→          drawY = (height - drawH) / 2
+   501→   501→        }
+   502→   502→        ctx.drawImage(img, drawX, drawY, drawW, drawH)
+   503→   503→      } else {
+   504→   504→        ctx.fillStyle = '#0c0a09'
+   505→   505→        ctx.fillRect(0, 0, width, height)
+   506→   506→      }
+   507→   507→    },
+   508→   508→    []
+   509→   509→  )
+   510→   510→
+   511→   511→  // ── Process segmentation mask ──
+   512→   512→  // CRITICAL: We try SYNCHRONOUS strategies first because the WebGL framebuffer
+   513→   513→  // can be recycled by the next segmentForVideo() call before async strategies resolve.
+   514→   514→  // Only fall back to async createImageBitmap if sync methods fail.
+   515→   515→  const processMaskAsync = useCallback(
+   516→   516→    async (categoryMask: any, width: number, height: number): Promise<HTMLCanvasElement | null> => {
+   517→   517→      try {
+   518→   518→        const maskCanvas = ensureOffscreenCanvas(maskCanvasRef)
+   519→   519→        const maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true })
+   520→   520→        if (!maskCtx) {
+   521→   521→          maskCanvasRef.current = null
+   522→   522→          return null
+   523→   523→        }
+   524→   524→
+   525→   525→        maskCtx.clearRect(0, 0, width, height)
+   526→   526→
+   527→   527→        let drawSucceeded = false
+   528→   528→
+   529→   529→        // === SYNCHRONOUS STRATEGIES (tried first — no await, no WebGL recycling risk) ===
+   530→   530→
+   531→   531→        // Strategy 0: Official MediaPipe API — MPMask.getAsUint8Array()
+   532→   532→        // This is the documented readback method for tasks-vision 0.10.x and works
+   533→   533→        // with both GPU (WebGL→CPU transfer) and CPU delegates. The raw mask is
+   534→   534→        // resized (nearest-neighbor) to the full frame size as it is written.
+   535→   535→        if (!drawSucceeded && typeof categoryMask?.getAsUint8Array === 'function') {
+   536→   536→          try {
+   537→   537→            const raw = categoryMask.getAsUint8Array()
+   538→   538→            const mw = categoryMask.width || width
+   539→   539→            const mh = categoryMask.height || height
+   540→   540→            if (raw instanceof Uint8Array && raw.length >= mw * mh && mw > 0 && mh > 0) {
+   541→   541→              const imgData = maskCtx.createImageData(width, height)
+   542→   542→              const out = imgData.data
+   543→   543→              for (let y = 0; y < height; y++) {
+   544→   544→                const sy = Math.min(mh - 1, Math.floor((y * mh) / height))
+   545→   545→                for (let x = 0; x < width; x++) {
+   546→   546→                  const sx = Math.min(mw - 1, Math.floor((x * mw) / width))
+   547→   547→                  const v = raw[sy * mw + sx]
+   548→   548→                  const i = (y * width + x) * 4
+   549→   549→                  out[i] = v
+   550→   550→                  out[i + 1] = v
+   551→   551→                  out[i + 2] = v
+   552→   552→                  out[i + 3] = 255
+   553→   553→                }
+   554→   554→              }
+   555→   555→              maskCtx.putImageData(imgData, 0, 0)
+   556→   556→              drawSucceeded = true
+   557→   557→            }
+   558→   558→          } catch { /* fallthrough */ }
+   559→   559→        }
+   560→   560→
+   561→   561→        // Strategy 1: Synchronous drawImage from categoryMask directly (MPImage is a valid ImageBitmapSource)
+   562→   562→        if (!drawSucceeded) {
+   563→   563→          try {
+   564→   564→            maskCtx.drawImage(categoryMask, 0, 0, width, height)
+   565→   565→            // Verify pixels were actually drawn
+   566→   566→            const testPixel = maskCtx.getImageData(0, 0, 1, 1).data
+   567→   567→            if (testPixel[3] > 0 || testPixel[0] > 0 || testPixel[1] > 0 || testPixel[2] > 0) {
+   568→   568→              drawSucceeded = true
+   569→   569→            }
+   570→   570→          } catch { /* fallthrough */ }
+   571→   571→        }
+   572→   572→
+   573→   573→        // Strategy 2: Synchronous drawImage from categoryMask.canvas
+   574→   574→        if (!drawSucceeded && categoryMask?.canvas) {
+   575→   575→          try {
+   576→   576→            maskCtx.drawImage(categoryMask.canvas, 0, 0, width, height)
+   577→   577→            const testPixel = maskCtx.getImageData(0, 0, 1, 1).data
+   578→   578→            if (testPixel[3] > 0 || testPixel[0] > 0 || testPixel[1] > 0 || testPixel[2] > 0) {
+   579→   579→              drawSucceeded = true
+   580→   580→            }
+   581→   581→          } catch { /* fallthrough */ }
+   582→   582→        }
+   583→   583→
+   584→   584→        // Strategy 3: Try MPImage's getImageData() method (synchronous)
+   585→   585→        if (!drawSucceeded) {
+   586→   586→          try {
+   587→   587→            if (typeof categoryMask?.getImageData === 'function') {
+   588→   588→              const imgData = categoryMask.getImageData()
+   589→   589→              maskCtx.putImageData(imgData, 0, 0)
+   590→   590→              drawSucceeded = true
+   591→   591→            }
+   592→   592→          } catch { /* fallthrough */ }
+   593→   593→        }
+   594→   594→
+   595→   595→        // Strategy 4: Try using categoryMask as raw typed array with width/height (synchronous)
+   596→   596→        if (!drawSucceeded) {
+   597→   597→          try {
+   598→   598→            const maskWidth = categoryMask?.width ?? width
+   599→   599→            const maskHeight = categoryMask?.height ?? height
+   600→   600→            const rawData = categoryMask?.data ?? categoryMask
+   601→   601→            if (
+   602→   602→              (rawData instanceof Uint8Array ||
+   603→   603→                rawData instanceof Uint8ClampedArray ||
+   604→   604→                rawData instanceof Float32Array) &&
+   605→   605→              rawData.length >= maskWidth * maskHeight
+   606→   606→            ) {
+   607→   607→              const imgData = maskCtx.createImageData(maskWidth, maskHeight)
+   608→   608→              for (let i = 0; i < maskWidth * maskHeight; i++) {
+   609→   609→                const val = rawData instanceof Float32Array
+   610→   610→                  ? Math.round(rawData[i] * 255)
+   611→   611→                  : rawData[i]
+   612→   612→                imgData.data[i * 4] = val
+   613→   613→                imgData.data[i * 4 + 1] = val
+   614→   614→                imgData.data[i * 4 + 2] = val
+   615→   615→                imgData.data[i * 4 + 3] = 255
+   616→   616→              }
+   617→   617→              maskCtx.putImageData(imgData, 0, 0)
+   618→   618→              drawSucceeded = true
+   619→   619→            }
+   620→   620→          } catch { /* fallthrough */ }
+   621→   621→        }
+   622→   622→
+   623→   623→        // === ASYNC STRATEGIES (fallback — may fail if WebGL framebuffer is recycled) ===
+   624→   624→
+   625→   625→        // Strategy 5: Use createImageBitmap on categoryMask.canvas
+   626→   626→        if (!drawSucceeded && categoryMask?.canvas) {
+   627→   627→          try {
+   628→   628→            const bitmap = await createImageBitmap(categoryMask.canvas)
+   629→   629→            maskCtx.drawImage(bitmap, 0, 0, width, height)
+   630→   630→            bitmap.close()
+   631→   631→            const testPixel = maskCtx.getImageData(0, 0, 1, 1).data
+   632→   632→            if (testPixel[3] > 0 || testPixel[0] > 0 || testPixel[1] > 0 || testPixel[2] > 0) {
+   633→   633→              drawSucceeded = true
+   634→   634→            }
+   635→   635→          } catch { /* fallthrough */ }
+   636→   636→        }
+   637→   637→
+   638→   638→        // Strategy 6: Use createImageBitmap on categoryMask directly
+   639→   639→        if (!drawSucceeded) {
+   640→   640→          try {
+   641→   641→            const bitmap = await createImageBitmap(categoryMask)
+   642→   642→            maskCtx.drawImage(bitmap, 0, 0, width, height)
+   643→   643→            bitmap.close()
+   644→   644→            const testPixel = maskCtx.getImageData(0, 0, 1, 1).data
+   645→   645→            if (testPixel[3] > 0 || testPixel[0] > 0 || testPixel[1] > 0 || testPixel[2] > 0) {
+   646→   646→              drawSucceeded = true
+   647→   647→            }
+   648→   648→          } catch { /* fallthrough */ }
+   649→   649→        }
+   650→   650→
+   651→   651→        if (!drawSucceeded) {
+   652→   652→          console.warn('processMaskAsync: Could not extract data from categoryMask — all strategies failed')
+   653→   653→          maskCanvasRef.current = null
+   654→   654→          return null
+   655→   655→        }
+   656→   656→
+   657→   657→        const maskData = maskCtx.getImageData(0, 0, width, height)
+   658→   658→        const pixels = maskData.data
+   659→   659→
+   660→   660→        let maxVal = 0
+   661→   661→        for (let i = 0; i < Math.min(pixels.length, 1600); i += 4) {
+   662→   662→          if (pixels[i] > maxVal) maxVal = pixels[i]
+   663→   663→        }
+   664→   664→
+   665→   665→        const needsScaling = maxVal <= 1
+   666→   666→
+   667→   667→        let personPixelCount = 0
+   668→   668→        for (let i = 0; i < pixels.length; i += 4) {
+   669→   669→          const category = needsScaling ? pixels[i] * 255 : pixels[i]
+   670→   670→          // NOTE: MediaPipe selfie segmentation category mask is INVERTED relative to intuition:
+   671→   671→          // category 0 = PERSON (foreground), non-zero = background. Verified against production
+   672→   672→          // screenshots (2026-02): treating `category > 0` as person painted the background
+   673→   673→          // image ONTO the subject. Keep this inversion.
+   674→   674→          const isPerson = category === 0
+   675→   675→          if (isPerson) personPixelCount++
+   676→   676→          pixels[i] = 255
+   677→   677→          pixels[i + 1] = 255
+   678→   678→          pixels[i + 2] = 255
+   679→   679→          pixels[i + 3] = isPerson ? 255 : 0
+   680→   680→        }
+   681→   681→
+   682→   682→        if (personPixelCount === 0) {
+   683→   683→          console.warn('processMaskAsync: No person pixels detected in mask — mask is invalid')
+   684→   684→          maskCanvasRef.current = null
+   685→   685→          return null
+   686→   686→        }
+   687→   687→
+   688→   688→        maskCtx.putImageData(maskData, 0, 0)
+   689→   689→        return maskCanvas
+   690→   690→      } catch (err) {
+   691→   691→        console.warn('processMaskAsync: Unexpected error:', err)
+   692→   692→        maskCanvasRef.current = null
+   693→   693→        return null
+   694→   694→      }
+   695→   695→    },
+   696→   696→    [ensureOffscreenCanvas]
+   697→   697→  )
+   698→   698→
+   699→   699→  // ── Draw background + full video (no masking) ──
+   700→   700→  const drawBgPlusVideo = useCallback(
+   701→   701→    (ctx: CanvasRenderingContext2D, video: HTMLVideoElement, width: number, height: number) => {
+   702→   702→      ctx.clearRect(0, 0, width, height)
+   703→   703→      drawBackground(ctx, width, height)
+   704→   704→      ctx.save()
+   705→   705→      ctx.globalAlpha = 1
+   706→   706→      if (mirrorVideoRef.current) {
+   707→   707→        ctx.translate(width, 0)
+   708→   708→        ctx.scale(-1, 1)
+   709→   709→      }
+   710→   710→      ctx.drawImage(video, 0, 0, width, height)
+   711→   711→      ctx.restore()
+   712→   712→    },
+   713→   713→    [drawBackground]
+   714→   714→  )
+   715→   715→
+   716→   716→  // ── Main render loop — ONLY runs when virtual BG is active ──
+   717→   717→  const renderFrame = useCallback(() => {
+   718→   718→    if (!cameraActiveRef.current || !isVirtualBgActiveRef.current) return
+   719→   719→
+   720→   720→    const video = videoRef.current
+   721→   721→    const canvas = canvasRef.current
+   722→   722→    if (!video || !canvas) {
+   723→   723→      animFrameRef.current = requestAnimationFrame(renderFrame)
+   724→   724→      return
+   725→   725→    }
+   726→   726→
+   727→   727→    if (video.readyState < 2) {
+   728→   728→      animFrameRef.current = requestAnimationFrame(renderFrame)
+   729→   729→      return
+   730→   730→    }
+   731→   731→
+   732→   732→    const ctx = canvas.getContext('2d')
+   733→   733→    if (!ctx) return
+   734→   734→
+   735→   735→    const width = canvas.width
+   736→   736→    const height = canvas.height
+   737→   737→
+   738→   738→    if (!segmenterRef.current || !segmentationReady) {
+   739→   739→      drawBgPlusVideo(ctx, video, width, height)
+   740→   740→      animFrameRef.current = requestAnimationFrame(renderFrame)
+   741→   741→      return
+   742→   742→    }
+   743→   743→
+   744→   744→    const now = performance.now()
+   745→   745→    const maskCanvas: HTMLCanvasElement | null = maskCanvasRef.current
+   746→   746→
+   747→   747→    if (now - lastSegmentTimeRef.current > 66) {
+   748→   748→      try {
+   749→   749→        const result = segmenterRef.current.segmentForVideo(video, now)
+   750→   750→        lastSegmentTimeRef.current = now
+   751→   751→        if (result && result.categoryMask) {
+   752→   752→          // Fire-and-forget async processing — double-buffer pattern:
+   753→   753→          // render loop reads from maskCanvasRef.current while async updates it
+   754→   754→          processMaskAsync(result.categoryMask, width, height).then(mask => {
+   755→   755→            if (mask) {
+   756→   756→              maskCanvasRef.current = mask
+   757→   757→              maskFailCountRef.current = 0
+   758→   758→              if (segmentationMaskFailedRef.current) {
+   759→   759→                segmentationMaskFailedRef.current = false
+   760→   760→                setSegmentationMaskFailed(false)
+   761→   761→              }
+   762→   762→            } else {
+   763→   763→              maskFailCountRef.current++
+   764→   764→              if (maskFailCountRef.current > 10 && !segmentationMaskFailedRef.current) {
+   765→   765→                segmentationMaskFailedRef.current = true
+   766→   766→                setSegmentationMaskFailed(true)
+   767→   767→              }
+   768→   768→            }
+   769→   769→          }).catch(() => {
+   770→   770→            maskFailCountRef.current++
+   771→   771→            if (maskFailCountRef.current > 10 && !segmentationMaskFailedRef.current) {
+   772→   772→              segmentationMaskFailedRef.current = true
+   773→   773→              setSegmentationMaskFailed(true)
+   774→   774→            }
+   775→   775→          })
+   776→   776→        }
+   777→   777→      } catch {
+   778→   778→        maskFailCountRef.current++
+   779→   779→        if (maskFailCountRef.current > 10 && !segmentationMaskFailedRef.current) {
+   780→   780→          segmentationMaskFailedRef.current = true
+   781→   781→          setSegmentationMaskFailed(true)
+   782→   782→        }
+   783→   783→      }
+   784→   784→    }
+   785→   785→
+   786→   786→    if (maskCanvas) {
+   787→   787→      const personCanvas = ensureOffscreenCanvas(personCanvasRef)
+   788→   788→      const personCtx = personCanvas.getContext('2d')
+   789→   789→      if (personCtx) {
+   790→   790→        personCtx.clearRect(0, 0, width, height)
+   791→   791→        personCtx.drawImage(maskCanvas, 0, 0, width, height)
+   792→   792→
+   793→   793→        personCtx.globalCompositeOperation = 'source-in'
+   794→   794→        personCtx.save()
+   795→   795→        if (mirrorVideoRef.current) {
+   796→   796→          personCtx.translate(width, 0)
+   797→   797→          personCtx.scale(-1, 1)
+   798→   798→        }
+   799→   799→        personCtx.drawImage(video, 0, 0, width, height)
+   800→   800→        personCtx.restore()
+   801→
+   802→[showing lines 1-800 of 2913; use offset=801 with limit to continue reading]

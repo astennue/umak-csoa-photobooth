@@ -1,0 +1,804 @@
+     1→'use client'
+     2→
+     3→import { useRef, useState } from 'react'
+     4→import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+     5→import { useSession } from 'next-auth/react'
+     6→import { toast } from 'sonner'
+     7→import { format, formatDistanceToNow } from 'date-fns'
+     8→import {
+     9→  ImageIcon,
+    10→  ImagePlus,
+    11→  Heart,
+    12→  Upload,
+    13→  Globe,
+    14→  Lock,
+    15→  Filter,
+    16→  Link2,
+    17→  Loader2,
+    18→  X,
+    19→  Eye,
+    20→} from 'lucide-react'
+    21→
+    22→import { Button } from '@/components/ui/button'
+    23→import { Card, CardContent } from '@/components/ui/card'
+    24→import { Badge } from '@/components/ui/badge'
+    25→import { Input } from '@/components/ui/input'
+    26→import { Label } from '@/components/ui/label'
+    27→import { Switch } from '@/components/ui/switch'
+    28→import { Skeleton } from '@/components/ui/skeleton'
+    29→import { ScrollArea } from '@/components/ui/scroll-area'
+    30→import {
+    31→  Dialog,
+    32→  DialogContent,
+    33→  DialogDescription,
+    34→  DialogFooter,
+    35→  DialogHeader,
+    36→  DialogTitle,
+    37→} from '@/components/ui/dialog'
+    38→import {
+    39→  Select,
+    40→  SelectContent,
+    41→  SelectItem,
+    42→  SelectTrigger,
+    43→  SelectValue,
+    44→} from '@/components/ui/select'
+    45→import {
+    46→  Tooltip,
+    47→  TooltipContent,
+    48→  TooltipProvider,
+    49→  TooltipTrigger,
+    50→} from '@/components/ui/tooltip'
+    51→
+    52→// Types
+    53→interface GalleryItem {
+    54→  id: string
+    55→  eventId: string
+    56→  sessionId: string | null
+    57→  photoUrl: string
+    58→  thumbnailUrl: string | null
+    59→  caption: string | null
+    60→  isPublic: boolean
+    61→  isFavorite: boolean
+    62→  createdAt: string
+    63→  event: { id: string; name: string }
+    64→  gallerySession: { id: string; guestName: string } | null
+    65→}
+    66→
+    67→interface EventOption {
+    68→  id: string
+    69→  name: string
+    70→}
+    71→
+    72→interface SessionOption {
+    73→  id: string
+    74→  guestName: string
+    75→  eventId: string
+    76→}
+    77→
+    78→const MAX_IMAGE_EDGE = 1600
+    79→
+    80→/**
+    81→ * Downscale an image dataUrl so its longest edge is at most `maxEdge` px,
+    82→ * keeping payloads reasonable for the POST /api/gallery photoDataUrl upload.
+    83→ */
+    84→function downscaleImage(dataUrl: string, outputMime: string, maxEdge = MAX_IMAGE_EDGE): Promise<string> {
+    85→  return new Promise((resolve, reject) => {
+    86→    const img = new Image()
+    87→    img.onload = () => {
+    88→      const scale = Math.min(1, maxEdge / Math.max(img.width, img.height))
+    89→      const width = Math.max(1, Math.round(img.width * scale))
+    90→      const height = Math.max(1, Math.round(img.height * scale))
+    91→      const canvas = document.createElement('canvas')
+    92→      canvas.width = width
+    93→      canvas.height = height
+    94→      const ctx = canvas.getContext('2d')
+    95→      if (!ctx) {
+    96→        reject(new Error('Canvas is not supported in this browser.'))
+    97→        return
+    98→      }
+    99→      ctx.drawImage(img, 0, 0, width, height)
+   100→      resolve(canvas.toDataURL(outputMime, 0.85))
+   101→    }
+   102→    img.onerror = () => reject(new Error('Could not read the selected image file.'))
+   103→    img.src = dataUrl
+   104→  })
+   105→}
+   106→
+   107→export default function GalleryPage() {
+   108→  const queryClient = useQueryClient()
+   109→  const { data: session } = useSession()
+   110→  const currentRole = (session?.user as any)?.role as string | undefined
+   111→  const currentOrgId = (session?.user as any)?.organizationId as string | undefined
+   112→
+   113→  // State
+   114→  const [page, setPage] = useState(1)
+   115→  const [eventId, setEventId] = useState<string>('all')
+   116→  const [sessionId, setSessionId] = useState<string>('all')
+   117→  const [uploadOpen, setUploadOpen] = useState(false)
+   118→  const [detailOpen, setDetailOpen] = useState(false)
+   119→  const [selectedPhoto, setSelectedPhoto] = useState<GalleryItem | null>(null)
+   120→
+   121→  // Upload form state
+   122→  const [formEventId, setFormEventId] = useState('')
+   123→  const [formSessionId, setFormSessionId] = useState('')
+   124→  const [formPhotoUrl, setFormPhotoUrl] = useState('')
+   125→  const [formCaption, setFormCaption] = useState('')
+   126→  const [formIsPublic, setFormIsPublic] = useState(true)
+   127→  const [formIsFavorite, setFormIsFavorite] = useState(false)
+   128→
+   129→  // File upload state
+   130→  const [uploadMode, setUploadMode] = useState<'file' | 'url'>('file')
+   131→  const [formPhotoDataUrl, setFormPhotoDataUrl] = useState('')
+   132→  const [formFileName, setFormFileName] = useState('')
+   133→  const [isProcessingFile, setIsProcessingFile] = useState(false)
+   134→  const [isDragging, setIsDragging] = useState(false)
+   135→  const fileInputRef = useRef<HTMLInputElement>(null)
+   136→
+   137→  // Fetch gallery
+   138→  const { data: galleryData, isLoading, isError, refetch: refetchGallery } = useQuery({
+   139→    queryKey: ['gallery', page, eventId, sessionId, currentRole, currentOrgId],
+   140→    queryFn: async () => {
+   141→      const params = new URLSearchParams({ page: String(page), limit: '20' })
+   142→      if (eventId && eventId !== 'all') params.set('eventId', eventId)
+   143→      if (sessionId && sessionId !== 'all') params.set('sessionId', sessionId)
+   144→      if (currentRole) params.set('userRole', currentRole)
+   145→      if (currentOrgId) params.set('userOrgId', currentOrgId)
+   146→      const res = await fetch(`/api/gallery?${params}`)
+   147→      const json = await res.json()
+   148→      if (!json.success) throw new Error(json.error || 'Failed to fetch gallery')
+   149→      return json
+   150→    },
+   151→    retry: 2,
+   152→  })
+   153→
+   154→  // Fetch events for filters - scoped to org
+   155→  const { data: eventsData } = useQuery({
+   156→    queryKey: ['events-list', currentRole, currentOrgId],
+   157→    queryFn: async () => {
+   158→      const params = new URLSearchParams({ limit: '100' })
+   159→      if (currentRole) params.set('userRole', currentRole)
+   160→      if (currentOrgId) params.set('userOrgId', currentOrgId)
+   161→      const res = await fetch(`/api/events?${params.toString()}`)
+   162→      const json = await res.json()
+   163→      if (!json.success) throw new Error(json.error)
+   164→      return json
+   165→    },
+   166→    retry: 2,
+   167→  })
+   168→
+   169→  // Fetch sessions for filters (filtered by event)
+   170→  const { data: sessionsData } = useQuery({
+   171→    queryKey: ['sessions-list', eventId, currentRole, currentOrgId],
+   172→    queryFn: async () => {
+   173→      const params = new URLSearchParams({ limit: '100' })
+   174→      if (eventId && eventId !== 'all') params.set('eventId', eventId)
+   175→      if (currentRole) params.set('userRole', currentRole)
+   176→      if (currentOrgId) params.set('userOrgId', currentOrgId)
+   177→      const res = await fetch(`/api/sessions?${params}`)
+   178→      const json = await res.json()
+   179→      if (!json.success) throw new Error(json.error)
+   180→      return json
+   181→    },
+   182→    retry: 2,
+   183→  })
+   184→
+   185→  // Fetch sessions for form (filtered by selected form event)
+   186→  const { data: formSessionsData } = useQuery({
+   187→    queryKey: ['form-sessions', formEventId, currentRole, currentOrgId],
+   188→    queryFn: async () => {
+   189→      if (!formEventId) return { data: [] }
+   190→      const params = new URLSearchParams({ eventId: formEventId, limit: '100' })
+   191→      if (currentRole) params.set('userRole', currentRole)
+   192→      if (currentOrgId) params.set('userOrgId', currentOrgId)
+   193→      const res = await fetch(`/api/sessions?${params}`)
+   194→      const json = await res.json()
+   195→      if (!json.success) throw new Error(json.error)
+   196→      return json
+   197→    },
+   198→    enabled: !!formEventId,
+   199→    retry: 2,
+   200→  })
+   201→
+   202→  const events: EventOption[] = eventsData?.data ?? []
+   203→  const sessions: SessionOption[] = sessionsData?.data ?? []
+   204→  const formSessions: SessionOption[] = formSessionsData?.data ?? []
+   205→  const photos: GalleryItem[] = galleryData?.data ?? []
+   206→  const totalPages = galleryData?.total
+   207→    ? Math.ceil(galleryData.total / 20)
+   208→    : 1
+   209→
+   210→  // Upload mutation
+   211→  const uploadMutation = useMutation({
+   212→    mutationFn: async (data: {
+   213→      eventId: string
+   214→      sessionId?: string
+   215→      photoUrl?: string
+   216→      photoDataUrl?: string
+   217→      thumbnailUrl?: string
+   218→      caption?: string
+   219→      isPublic: boolean
+   220→      isFavorite: boolean
+   221→    }) => {
+   222→      const res = await fetch('/api/gallery', {
+   223→        method: 'POST',
+   224→        headers: { 'Content-Type': 'application/json' },
+   225→        body: JSON.stringify({ ...data, userRole: currentRole, userOrgId: currentOrgId }),
+   226→      })
+   227→      const json = await res.json()
+   228→      if (!json.success) throw new Error(json.error || 'Failed to upload photo')
+   229→      return json
+   230→    },
+   231→    onSuccess: () => {
+   232→      queryClient.invalidateQueries({ queryKey: ['gallery'] })
+   233→      toast.success('Photo uploaded', { description: 'The photo has been added to the gallery.' })
+   234→      resetForm()
+   235→      setUploadOpen(false)
+   236→    },
+   237→    onError: (err: Error) => {
+   238→      toast.error('Error', { description: err.message })
+   239→    },
+   240→  })
+   241→
+   242→  // Toggle favorite mutation
+   243→  const favoriteMutation = useMutation({
+   244→    mutationFn: async ({ id, isFavorite }: { id: string; isFavorite: boolean }) => {
+   245→      const res = await fetch(`/api/gallery/${id}`, {
+   246→        method: 'PUT',
+   247→        headers: { 'Content-Type': 'application/json' },
+   248→        body: JSON.stringify({ isFavorite }),
+   249→      })
+   250→      const json = await res.json()
+   251→      if (!json.success) throw new Error(json.error || 'Failed to update')
+   252→      return json
+   253→    },
+   254→    onSuccess: () => {
+   255→      queryClient.invalidateQueries({ queryKey: ['gallery'] })
+   256→    },
+   257→    onError: (err: Error) => {
+   258→      toast.error('Error', { description: err.message })
+   259→    },
+   260→  })
+   261→
+   262→  function resetForm() {
+   263→    setFormEventId('')
+   264→    setFormSessionId('')
+   265→    setFormPhotoUrl('')
+   266→    setFormCaption('')
+   267→    setFormIsPublic(true)
+   268→    setFormIsFavorite(false)
+   269→    setFormPhotoDataUrl('')
+   270→    setFormFileName('')
+   271→    setIsProcessingFile(false)
+   272→    setIsDragging(false)
+   273→    setUploadMode('file')
+   274→  }
+   275→
+   276→  function handleFileSelected(file: File | null | undefined) {
+   277→    if (!file) return
+   278→    if (!file.type.startsWith('image/')) {
+   279→      toast.error('Unsupported file', { description: 'Please choose an image file (JPG, PNG, GIF or WebP).' })
+   280→      return
+   281→    }
+   282→    if (file.size > 20 * 1024 * 1024) {
+   283→      toast.error('File too large', { description: 'Please choose an image smaller than 20 MB.' })
+   284→      return
+   285→    }
+   286→    setIsProcessingFile(true)
+   287→    const reader = new FileReader()
+   288→    reader.onload = async () => {
+   289→      try {
+   290→        const rawDataUrl = reader.result as string
+   291→        // Preserve transparency for PNG/GIF sources; JPEG is much smaller for photos.
+   292→        const outputMime = file.type === 'image/png' || file.type === 'image/gif' ? 'image/png' : 'image/jpeg'
+   293→        const processed = await downscaleImage(rawDataUrl, outputMime)
+   294→        setFormPhotoDataUrl(processed)
+   295→        setFormFileName(file.name)
+   296→      } catch (err) {
+   297→        toast.error('Error', { description: err instanceof Error ? err.message : 'Failed to process image.' })
+   298→      } finally {
+   299→        setIsProcessingFile(false)
+   300→      }
+   301→    }
+   302→    reader.onerror = () => {
+   303→      setIsProcessingFile(false)
+   304→      toast.error('Error', { description: 'Failed to read the selected file.' })
+   305→    }
+   306→    reader.readAsDataURL(file)
+   307→  }
+   308→
+   309→  function handleUpload() {
+   310→    if (!formEventId) {
+   311→      toast.error('Validation Error', { description: 'Event is required — photos are grouped by event.' })
+   312→      return
+   313→    }
+   314→    if (uploadMode === 'file' && !formPhotoDataUrl) {
+   315→      toast.error('Validation Error', { description: 'Please choose a photo file to upload.' })
+   316→      return
+   317→    }
+   318→    if (uploadMode === 'url' && !formPhotoUrl.trim()) {
+   319→      toast.error('Validation Error', { description: 'Photo URL is required.' })
+   320→      return
+   321→    }
+   322→    uploadMutation.mutate(
+   323→      uploadMode === 'file'
+   324→        ? {
+   325→            eventId: formEventId,
+   326→            sessionId: formSessionId || undefined,
+   327→            photoDataUrl: formPhotoDataUrl,
+   328→            caption: formCaption.trim() || undefined,
+   329→            isPublic: formIsPublic,
+   330→            isFavorite: formIsFavorite,
+   331→          }
+   332→        : {
+   333→            eventId: formEventId,
+   334→            sessionId: formSessionId || undefined,
+   335→            photoUrl: formPhotoUrl.trim(),
+   336→            thumbnailUrl: formPhotoUrl.trim(),
+   337→            caption: formCaption.trim() || undefined,
+   338→            isPublic: formIsPublic,
+   339→            isFavorite: formIsFavorite,
+   340→          }
+   341→    )
+   342→  }
+   343→
+   344→  function openDetail(photo: GalleryItem) {
+   345→    setSelectedPhoto(photo)
+   346→    setDetailOpen(true)
+   347→  }
+   348→
+   349→  return (
+   350→    <div className="space-y-6">
+   351→      {/* Header */}
+   352→      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+   353→        <div>
+   354→          <h1 className="text-3xl font-bold tracking-tight">Photo Gallery</h1>
+   355→          <p className="text-muted-foreground">Browse and manage photos from all events and sessions.</p>
+   356→        </div>
+   357→        <Button onClick={() => setUploadOpen(true)} className="gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white">
+   358→          <Upload className="size-4" />
+   359→          Upload Photo
+   360→        </Button>
+   361→      </div>
+   362→
+   363→      {/* Filters */}
+   364→      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+   365→        <div className="flex items-center gap-2">
+   366→          <Filter className="size-4 text-muted-foreground" />
+   367→          <span className="text-sm font-medium text-muted-foreground">Filters:</span>
+   368→        </div>
+   369→        <Select value={eventId} onValueChange={(val) => { setEventId(val); setSessionId('all'); setPage(1) }}>
+   370→          <SelectTrigger className="w-full sm:w-[200px]">
+   371→            <SelectValue placeholder="All Events" />
+   372→          </SelectTrigger>
+   373→          <SelectContent>
+   374→            <SelectItem value="all">All Events</SelectItem>
+   375→            {events.map((e) => (
+   376→              <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
+   377→            ))}
+   378→          </SelectContent>
+   379→        </Select>
+   380→
+   381→        <Select value={sessionId} onValueChange={(val) => { setSessionId(val); setPage(1) }}>
+   382→          <SelectTrigger className="w-full sm:w-[200px]">
+   383→            <SelectValue placeholder="All Sessions" />
+   384→          </SelectTrigger>
+   385→          <SelectContent>
+   386→            <SelectItem value="all">All Sessions</SelectItem>
+   387→            {sessions.map((s) => (
+   388→              <SelectItem key={s.id} value={s.id}>{s.guestName}</SelectItem>
+   389→            ))}
+   390→          </SelectContent>
+   391→        </Select>
+   392→
+   393→        {(eventId !== 'all' || sessionId !== 'all') && (
+   394→          <Button
+   395→            variant="ghost"
+   396→            size="sm"
+   397→            onClick={() => { setEventId('all'); setSessionId('all'); setPage(1) }}
+   398→            className="gap-1"
+   399→          >
+   400→            <X className="size-3" />
+   401→            Clear
+   402→          </Button>
+   403→        )}
+   404→      </div>
+   405→
+   406→      {/* Photo Grid */}
+   407→      {isLoading ? (
+   408→        <div className="columns-2 md:columns-3 lg:columns-4 gap-4 space-y-4">
+   409→          {Array.from({ length: 8 }).map((_, i) => (
+   410→            <Card key={i} className="break-inside-avoid overflow-hidden">
+   411→              <Skeleton className="aspect-[4/3] w-full" />
+   412→              <div className="p-3 space-y-2">
+   413→                <Skeleton className="h-4 w-3/4" />
+   414→                <Skeleton className="h-3 w-1/2" />
+   415→              </div>
+   416→            </Card>
+   417→          ))}
+   418→        </div>
+   419→      ) : isError ? (
+   420→        <Card className="border-destructive/50">
+   421→          <CardContent className="p-6 flex flex-col items-center gap-3">
+   422→            <p className="text-sm text-destructive">Failed to load gallery.</p>
+   423→            <Button variant="outline" size="sm" onClick={() => refetchGallery()}>
+   424→              Retry
+   425→            </Button>
+   426→          </CardContent>
+   427→        </Card>
+   428→      ) : photos.length === 0 ? (
+   429→        <Card>
+   430→          <CardContent className="flex flex-col items-center justify-center py-12 px-6 text-center">
+   431→            <ImageIcon className="size-12 text-emerald-400/60 mb-4" />
+   432→            <h3 className="text-lg font-medium">No photos found</h3>
+   433→            <p className="text-sm text-muted-foreground mt-1 max-w-md">
+   434→              Photostrips are archived here automatically when a session is finished. You can also add
+   435→              photos manually using the button below, or adjust your filters to see more results.
+   436→            </p>
+   437→            <Button
+   438→              onClick={() => setUploadOpen(true)}
+   439→              className="mt-4 gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+   440→            >
+   441→              <Upload className="size-4" />
+   442→              Upload Photo
+   443→            </Button>
+   444→          </CardContent>
+   445→        </Card>
+   446→      ) : (
+   447→        <div className="columns-2 md:columns-3 lg:columns-4 gap-4 space-y-4">
+   448→          {photos.map((photo) => (
+   449→            <Card
+   450→              key={photo.id}
+   451→              className="break-inside-avoid overflow-hidden group cursor-pointer hover:shadow-md transition-shadow"
+   452→              onClick={() => openDetail(photo)}
+   453→            >
+   454→              <div className="relative aspect-[4/3] bg-muted overflow-hidden">
+   455→                <img
+   456→                  src={photo.thumbnailUrl || photo.photoUrl}
+   457→                  alt={photo.caption || 'Gallery photo'}
+   458→                  className="object-cover w-full h-full group-hover:scale-105 transition-transform duration-300"
+   459→                  onError={(e) => {
+   460→                    (e.target as HTMLImageElement).src = ''
+   461→                    ;(e.target as HTMLImageElement).alt = 'Image unavailable'
+   462→                  }}
+   463→                />
+   464→                {/* Overlay on hover */}
+   465→                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors" />
+   466→                {/* Favorite button */}
+   467→                <TooltipProvider>
+   468→                  <Tooltip>
+   469→                    <TooltipTrigger asChild>
+   470→                      <Button
+   471→                        variant="ghost"
+   472→                        size="icon"
+   473→                        className={`absolute top-2 right-2 size-8 rounded-full bg-black/40 hover:bg-black/60 ${
+   474→                          photo.isFavorite ? 'text-red-400' : 'text-white/70'
+   475→                        }`}
+   476→                        onClick={(e) => {
+   477→                          e.stopPropagation()
+   478→                          favoriteMutation.mutate({ id: photo.id, isFavorite: !photo.isFavorite })
+   479→                        }}
+   480→                      >
+   481→                        <Heart className={`size-4 ${photo.isFavorite ? 'fill-current' : ''}`} />
+   482→                      </Button>
+   483→                    </TooltipTrigger>
+   484→                    <TooltipContent>{photo.isFavorite ? 'Remove from favorites' : 'Add to favorites'}</TooltipContent>
+   485→                  </Tooltip>
+   486→                </TooltipProvider>
+   487→                {/* Public/Private badge */}
+   488→                <Badge
+   489→                  variant="secondary"
+   490→                  className={`absolute top-2 left-2 text-xs gap-1 ${
+   491→                    photo.isPublic ? 'bg-green-500/80 text-white' : 'bg-gray-500/80 text-white'
+   492→                  }`}
+   493→                >
+   494→                  {photo.isPublic ? <Globe className="size-3" /> : <Lock className="size-3" />}
+   495→                  {photo.isPublic ? 'Public' : 'Private'}
+   496→                </Badge>
+   497→              </div>
+   498→              <CardContent className="p-3">
+   499→                {photo.caption && (
+   500→                  <p className="text-sm font-medium truncate">{photo.caption}</p>
+   501→                )}
+   502→                <div className="flex items-center justify-between mt-1">
+   503→                  <p className="text-xs text-muted-foreground truncate">{photo.event.name}</p>
+   504→                  {photo.gallerySession && (
+   505→                    <p className="text-xs text-muted-foreground truncate ml-2">{photo.gallerySession.guestName}</p>
+   506→                  )}
+   507→                </div>
+   508→              </CardContent>
+   509→            </Card>
+   510→          ))}
+   511→        </div>
+   512→      )}
+   513→
+   514→      {/* Pagination */}
+   515→      {totalPages > 1 && (
+   516→        <div className="flex items-center justify-center gap-2 pt-4">
+   517→          <Button
+   518→            variant="outline"
+   519→            size="sm"
+   520→            disabled={page <= 1}
+   521→            onClick={() => setPage((p) => Math.max(1, p - 1))}
+   522→          >
+   523→            Previous
+   524→          </Button>
+   525→          <span className="text-sm text-muted-foreground">
+   526→            Page {page} of {totalPages}
+   527→          </span>
+   528→          <Button
+   529→            variant="outline"
+   530→            size="sm"
+   531→            disabled={page >= totalPages}
+   532→            onClick={() => setPage((p) => p + 1)}
+   533→          >
+   534→            Next
+   535→          </Button>
+   536→        </div>
+   537→      )}
+   538→
+   539→      {/* Upload Photo Dialog */}
+   540→      <Dialog open={uploadOpen} onOpenChange={(open) => { if (!open) resetForm(); setUploadOpen(open) }}>
+   541→        <DialogContent className="sm:max-w-[500px]">
+   542→          <DialogHeader>
+   543→            <DialogTitle>Upload Photo</DialogTitle>
+   544→            <DialogDescription>Add a new photo to the gallery.</DialogDescription>
+   545→          </DialogHeader>
+   546→          <ScrollArea className="max-h-[70vh]">
+   547→            <div className="grid gap-4 py-4 px-1">
+   548→              <div className="grid gap-2">
+   549→                <Label htmlFor="upload-event">Event *</Label>
+   550→                {events.length === 0 ? (
+   551→                  <div className="rounded-lg border border-dashed border-muted-foreground/30 bg-muted/40 p-3 text-xs text-muted-foreground">
+   552→                    No events found yet. Create an event first — photos are grouped by event, so at
+   553→                    least one event is needed before uploading.
+   554→                  </div>
+   555→                ) : (
+   556→                  <>
+   557→                    <Select value={formEventId} onValueChange={(val) => { setFormEventId(val); setFormSessionId('') }}>
+   558→                      <SelectTrigger className="w-full max-w-full">
+   559→                        <SelectValue placeholder="Select an event" />
+   560→                      </SelectTrigger>
+   561→                      <SelectContent>
+   562→                        {events.map((e) => (
+   563→                          <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
+   564→                        ))}
+   565→                      </SelectContent>
+   566→                    </Select>
+   567→                    <p className="text-xs text-muted-foreground">Event is required — photos are grouped by event.</p>
+   568→                  </>
+   569→                )}
+   570→              </div>
+   571→
+   572→              <div className="grid gap-2">
+   573→                <Label htmlFor="upload-session">Session (optional)</Label>
+   574→                <Select value={formSessionId} onValueChange={setFormSessionId} disabled={!formEventId}>
+   575→                  <SelectTrigger className="w-full max-w-full">
+   576→                    <SelectValue placeholder={formEventId ? 'Select a session' : 'Select an event first'} />
+   577→                  </SelectTrigger>
+   578→                  <SelectContent>
+   579→                    {formSessions.map((s) => (
+   580→                      <SelectItem key={s.id} value={s.id}>{s.guestName}</SelectItem>
+   581→                    ))}
+   582→                  </SelectContent>
+   583→                </Select>
+   584→              </div>
+   585→
+   586→              <div className="grid gap-2">
+   587→                <Label>Photo source *</Label>
+   588→                <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+   589→                  <Button
+   590→                    type="button"
+   591→                    variant="ghost"
+   592→                    size="sm"
+   593→                    onClick={() => setUploadMode('file')}
+   594→                    className={`gap-1.5 ${uploadMode === 'file' ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}
+   595→                  >
+   596→                    <ImagePlus className="size-4" />
+   597→                    Upload file
+   598→                  </Button>
+   599→                  <Button
+   600→                    type="button"
+   601→                    variant="ghost"
+   602→                    size="sm"
+   603→                    onClick={() => setUploadMode('url')}
+   604→                    className={`gap-1.5 ${uploadMode === 'url' ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}
+   605→                  >
+   606→                    <Link2 className="size-4" />
+   607→                    Paste URL
+   608→                  </Button>
+   609→                </div>
+   610→              </div>
+   611→
+   612→              {uploadMode === 'file' ? (
+   613→                <div className="grid gap-2">
+   614→                  <Label htmlFor="upload-file">Photo file *</Label>
+   615→                  <input
+   616→                    ref={fileInputRef}
+   617→                    id="upload-file"
+   618→                    type="file"
+   619→                    accept="image/*"
+   620→                    className="hidden"
+   621→                    onChange={(e) => {
+   622→                      handleFileSelected(e.target.files?.[0])
+   623→                      e.target.value = ''
+   624→                    }}
+   625→                  />
+   626→                  {formPhotoDataUrl ? (
+   627→                    <div className="relative overflow-hidden rounded-lg border">
+   628→                      <img
+   629→                        src={formPhotoDataUrl}
+   630→                        alt="Selected photo preview"
+   631→                        className="max-h-48 w-full bg-muted object-contain"
+   632→                      />
+   633→                      <Button
+   634→                        variant="destructive"
+   635→                        size="icon"
+   636→                        className="absolute top-2 right-2 size-8"
+   637→                        onClick={() => { setFormPhotoDataUrl(''); setFormFileName('') }}
+   638→                        aria-label="Remove selected photo"
+   639→                      >
+   640→                        <X className="size-4" />
+   641→                      </Button>
+   642→                      <p className="truncate bg-background p-2 text-xs text-muted-foreground">{formFileName}</p>
+   643→                    </div>
+   644→                  ) : (
+   645→                    <button
+   646→                      type="button"
+   647→                      onClick={() => fileInputRef.current?.click()}
+   648→                      onDragOver={(e) => { e.preventDefault(); setIsDragging(true) }}
+   649→                      onDragLeave={(e) => { e.preventDefault(); setIsDragging(false) }}
+   650→                      onDrop={(e) => {
+   651→                        e.preventDefault()
+   652→                        setIsDragging(false)
+   653→                        handleFileSelected(e.dataTransfer.files?.[0])
+   654→                      }}
+   655→                      className={`flex min-h-[120px] flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-6 text-center transition-colors hover:bg-muted/50 ${
+   656→                        isDragging ? 'border-emerald-500 bg-emerald-500/5' : 'border-muted-foreground/25'
+   657→                      }`}
+   658→                    >
+   659→                      {isProcessingFile ? (
+   660→                        <Loader2 className="size-6 animate-spin text-emerald-600" />
+   661→                      ) : (
+   662→                        <ImagePlus className="size-6 text-emerald-600" />
+   663→                      )}
+   664→                      <span className="text-sm font-medium">
+   665→                        {isProcessingFile ? 'Processing image…' : 'Click to choose an image, or drag and drop here'}
+   666→                      </span>
+   667→                      <span className="text-xs text-muted-foreground">
+   668→                        JPG, PNG, GIF or WebP — automatically resized to max 1600px
+   669→                      </span>
+   670→                    </button>
+   671→                  )}
+   672→                </div>
+   673→              ) : (
+   674→                <div className="grid gap-2">
+   675→                  <Label htmlFor="upload-url">Photo URL *</Label>
+   676→                  <Input
+   677→                    id="upload-url"
+   678→                    placeholder="https://example.com/photo.jpg"
+   679→                    value={formPhotoUrl}
+   680→                    onChange={(e) => setFormPhotoUrl(e.target.value)}
+   681→                  />
+   682→                </div>
+   683→              )}
+   684→
+   685→              <div className="grid gap-2">
+   686→                <Label htmlFor="upload-caption">Caption</Label>
+   687→                <Input
+   688→                  id="upload-caption"
+   689→                  placeholder="A caption for the photo"
+   690→                  value={formCaption}
+   691→                  onChange={(e) => setFormCaption(e.target.value)}
+   692→                />
+   693→              </div>
+   694→
+   695→              <div className="flex items-center justify-between">
+   696→                <Label htmlFor="upload-public">Public</Label>
+   697→                <Switch
+   698→                  id="upload-public"
+   699→                  checked={formIsPublic}
+   700→                  onCheckedChange={setFormIsPublic}
+   701→                />
+   702→              </div>
+   703→
+   704→              <div className="flex items-center justify-between">
+   705→                <Label htmlFor="upload-favorite">Favorite</Label>
+   706→                <Switch
+   707→                  id="upload-favorite"
+   708→                  checked={formIsFavorite}
+   709→                  onCheckedChange={setFormIsFavorite}
+   710→                />
+   711→              </div>
+   712→            </div>
+   713→          </ScrollArea>
+   714→          <DialogFooter>
+   715→            <Button variant="outline" onClick={() => { resetForm(); setUploadOpen(false) }}>
+   716→              Cancel
+   717→            </Button>
+   718→            <Button
+   719→              onClick={handleUpload}
+   720→              disabled={
+   721→                uploadMutation.isPending ||
+   722→                isProcessingFile ||
+   723→                !formEventId ||
+   724→                (uploadMode === 'file' ? !formPhotoDataUrl : !formPhotoUrl.trim())
+   725→              }
+   726→              className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+   727→            >
+   728→              {uploadMutation.isPending ? 'Uploading...' : 'Upload'}
+   729→            </Button>
+   730→          </DialogFooter>
+   731→        </DialogContent>
+   732→      </Dialog>
+   733→
+   734→      {/* Photo Detail Dialog */}
+   735→      <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
+   736→        <DialogContent className="sm:max-w-[600px]">
+   737→          {selectedPhoto && (
+   738→            <>
+   739→              <DialogHeader>
+   740→                <DialogTitle className="flex items-center gap-2">
+   741→                  <Eye className="size-5" />
+   742→                  Photo Details
+   743→                </DialogTitle>
+   744→                <DialogDescription>
+   745→                  {selectedPhoto.caption || 'No caption provided'}
+   746→                </DialogDescription>
+   747→              </DialogHeader>
+   748→              <div className="space-y-4">
+   749→                <div className="relative aspect-[4/3] bg-muted rounded-lg overflow-hidden">
+   750→                  <img
+   751→                    src={selectedPhoto.photoUrl}
+   752→                    alt={selectedPhoto.caption || 'Gallery photo'}
+   753→                    className="object-contain w-full h-full"
+   754→                    onError={(e) => {
+   755→                      (e.target as HTMLImageElement).src = ''
+   756→                      ;(e.target as HTMLImageElement).alt = 'Image unavailable'
+   757→                    }}
+   758→                  />
+   759→                </div>
+   760→                <div className="grid grid-cols-2 gap-3 text-sm">
+   761→                  <div>
+   762→                    <span className="text-muted-foreground">Event</span>
+   763→                    <p className="font-medium">{selectedPhoto.event.name}</p>
+   764→                  </div>
+   765→                  <div>
+   766→                    <span className="text-muted-foreground">Session</span>
+   767→                    <p className="font-medium">{selectedPhoto.gallerySession?.guestName ?? 'None'}</p>
+   768→                  </div>
+   769→                  <div>
+   770→                    <span className="text-muted-foreground">Visibility</span>
+   771→                    <div className="mt-1">
+   772→                      <Badge variant={selectedPhoto.isPublic ? 'default' : 'secondary'} className="gap-1">
+   773→                        {selectedPhoto.isPublic ? <Globe className="size-3" /> : <Lock className="size-3" />}
+   774→                        {selectedPhoto.isPublic ? 'Public' : 'Private'}
+   775→                      </Badge>
+   776→                    </div>
+   777→                  </div>
+   778→                  <div>
+   779→                    <span className="text-muted-foreground">Favorite</span>
+   780→                    <div className="mt-1">
+   781→                      <Badge variant={selectedPhoto.isFavorite ? 'default' : 'secondary'} className="gap-1">
+   782→                        <Heart className={`size-3 ${selectedPhoto.isFavorite ? 'fill-current' : ''}`} />
+   783→                        {selectedPhoto.isFavorite ? 'Yes' : 'No'}
+   784→                      </Badge>
+   785→                    </div>
+   786→                  </div>
+   787→                  <div>
+   788→                    <span className="text-muted-foreground">Created</span>
+   789→                    <p className="font-medium">{format(new Date(selectedPhoto.createdAt), 'PPpp')}</p>
+   790→                  </div>
+   791→                  <div>
+   792→                    <span className="text-muted-foreground">Relative</span>
+   793→                    <p className="font-medium">{formatDistanceToNow(new Date(selectedPhoto.createdAt), { addSuffix: true })}</p>
+   794→                  </div>
+   795→                </div>
+   796→              </div>
+   797→            </>
+   798→          )}
+   799→        </DialogContent>
+   800→      </Dialog>
+   801→    </div>
+   802→  )
+   803→}
+   804→

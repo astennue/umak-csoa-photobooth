@@ -1,0 +1,702 @@
+   764→      toast.error('Error', { description: err.message })
+   765→    },
+   766→  })
+   767→
+   768→  // Toggle active mutation
+   769→  const toggleActiveMutation = useMutation({
+   770→    mutationFn: async ({ id, active }: { id: string; active: boolean }) => {
+   771→      const res = await fetch(`/api/templates/${id}`, {
+   772→        method: 'PUT',
+   773→        headers: { 'Content-Type': 'application/json' },
+   774→        body: JSON.stringify({ active }),
+   775→      })
+   776→      const json = await res.json()
+   777→      if (!json.success) throw new Error(json.error || 'Failed to update template')
+   778→      return json
+   779→    },
+   780→    onSuccess: () => {
+   781→      queryClient.invalidateQueries({ queryKey: ['templates'] })
+   782→      toast.success('Status updated')
+   783→    },
+   784→    onError: (err: Error) => {
+   785→      toast.error('Error', { description: err.message })
+   786→    },
+   787→  })
+   788→
+   789→  // Duplicate mutation
+   790→  const duplicateMutation = useMutation({
+   791→    mutationFn: async (template: TemplateItem) => {
+   792→      const res = await fetch('/api/templates', {
+   793→        method: 'POST',
+   794→        headers: { 'Content-Type': 'application/json' },
+   795→        body: JSON.stringify({
+   796→          eventId: template.eventId,
+   797→          name: `${template.name} (Copy)`,
+   798→          description: template.description,
+   799→          stripImageUrl: template.stripImageUrl,
+   800→          placeholders: template.placeholders,
+   801→          layout: template.layout,
+   802→          captureMode: template.captureMode || 'manual',
+   803→          captureDelay: template.captureDelay || 3,
+   804→          includeGif: template.includeGif,
+   805→          printAuto: template.printAuto,
+   806→          emailAuto: template.emailAuto,
+   807→          qrCode: template.qrCode,
+   808→          active: true,
+   809→        }),
+   810→      })
+   811→      const json = await res.json()
+   812→      if (!json.success) throw new Error(json.error || 'Failed to duplicate template')
+   813→      return json
+   814→    },
+   815→    onSuccess: () => {
+   816→      queryClient.invalidateQueries({ queryKey: ['templates'] })
+   817→      toast.success('Template duplicated')
+   818→    },
+   819→    onError: (err: Error) => {
+   820→      toast.error('Error', { description: err.message })
+   821→    },
+   822→  })
+   823→
+   824→  // Delete mutation
+   825→  const deleteMutation = useMutation({
+   826→    mutationFn: async (id: string) => {
+   827→      const res = await fetch(`/api/templates/${id}`, { method: 'DELETE' })
+   828→      const json = await res.json()
+   829→      if (!json.success) throw new Error(json.error || 'Failed to delete template')
+   830→      return json
+   831→    },
+   832→    onSuccess: () => {
+   833→      queryClient.invalidateQueries({ queryKey: ['templates'] })
+   834→      toast.success('Template deleted')
+   835→      setDeleteDialogOpen(false)
+   836→      setDeletingTemplateId(null)
+   837→    },
+   838→    onError: (err: Error) => {
+   839→      toast.error('Error', { description: err.message })
+   840→    },
+   841→  })
+   842→
+   843→  // ── Handlers ────────────────────────────────────────────────────────────
+   844→
+   845→  function closeDialog() {
+   846→    setDialogOpen(false)
+   847→    setIsEditing(false)
+   848→    setEditingTemplateId(null)
+   849→    setForm(emptyForm)
+   850→    setCurrentStep(1)
+   851→    setSelectedPlaceholder(null)
+   852→  }
+   853→
+   854→  function openCreate() {
+   855→    setForm(emptyForm)
+   856→    setIsEditing(false)
+   857→    setEditingTemplateId(null)
+   858→    setCurrentStep(1)
+   859→    setSelectedPlaceholder(null)
+   860→    setDialogOpen(true)
+   861→  }
+   862→
+   863→  function openEdit(template: TemplateItem) {
+   864→    const parsedPlaceholders: Placeholder[] = template.placeholders
+   865→      ? (() => { try { return normalizePlaceholders(JSON.parse(template.placeholders)) } catch { return [] } })()
+   866→      : []
+   867→
+   868→    setForm({
+   869→      eventId: template.eventId,
+   870→      name: template.name,
+   871→      description: template.description || '',
+   872→      stripImageUrl: template.stripImageUrl || template.frameUrl || '',
+   873→      placeholders: parsedPlaceholders,
+   874→      layout: template.layout || '',
+   875→      captureMode: template.captureMode || 'manual',
+   876→      captureDelay: template.captureDelay || 3,
+   877→      includeGif: template.includeGif,
+   878→      printAuto: template.printAuto,
+   879→      emailAuto: template.emailAuto,
+   880→      qrCode: template.qrCode !== false, // default ON for legacy templates
+   881→      active: template.active,
+   882→    })
+   883→    setIsEditing(true)
+   884→    setEditingTemplateId(template.id)
+   885→    setCurrentStep(1)
+   886→    setSelectedPlaceholder(null)
+   887→    setDialogOpen(true)
+   888→  }
+   889→
+   890→  async function handleFileUpload(file: File) {
+   891→    setUploading(true)
+   892→    try {
+   893→      const formData = new FormData()
+   894→      formData.append('file', file)
+   895→
+   896→      const res = await fetch('/api/upload', {
+   897→        method: 'POST',
+   898→        body: formData,
+   899→      })
+   900→
+   901→      // Guard against HTML responses (e.g. redirects, 404 pages)
+   902→      const contentType = res.headers.get('content-type') || ''
+   903→      if (!contentType.includes('application/json')) {
+   904→        // Server returned non-JSON (likely HTML error page or redirect)
+   905→        if (res.status === 401) {
+   906→          throw new Error('Please sign in to upload files.')
+   907→        }
+   908→        throw new Error(`Server returned ${res.status} — please try again.`)
+   909→      }
+   910→
+   911→      const json = await res.json()
+   912→      const errMsg = typeof json.error === 'string'
+   913→        ? json.error
+   914→        : (json.error?.message || JSON.stringify(json.error) || 'Upload failed')
+   915→      if (!json.success) throw new Error(errMsg)
+   916→
+   917→      setForm((f) => ({ ...f, stripImageUrl: json.data.url }))
+   918→      toast.success('Image uploaded')
+   919→    } catch (err: any) {
+   920→      console.error('Upload error:', err)
+   921→      const errMsg = typeof err === 'string' ? err : (err?.message || 'Upload failed')
+   922→      toast.error('Upload failed', { description: errMsg })
+   923→    } finally {
+   924→      setUploading(false)
+   925→      if (fileInputRef.current) fileInputRef.current.value = ''
+   926→    }
+   927→  }
+   928→
+   929→  function handleDrop(e: React.DragEvent) {
+   930→    e.preventDefault()
+   931→    const file = e.dataTransfer.files[0]
+   932→    if (file && file.type.startsWith('image/')) {
+   933→      handleFileUpload(file)
+   934→    }
+   935→  }
+   936→
+   937→  function handleFileInput(e: React.ChangeEvent<HTMLInputElement>) {
+   938→    const file = e.target.files?.[0]
+   939→    if (file) {
+   940→      handleFileUpload(file)
+   941→    }
+   942→  }
+   943→
+   944→  function handleLayoutPreset(layoutKey: string) {
+   945→    const newPlaceholders = generatePlaceholdersFromLayout(layoutKey)
+   946→    setForm((f) => ({
+   947→      ...f,
+   948→      layout: layoutKey,
+   949→      placeholders: newPlaceholders,
+   950→    }))
+   951→    setSelectedPlaceholder(null)
+   952→  }
+   953→
+   954→  function handleAddPlaceholder() {
+   955→    const newPh: Placeholder = {
+   956→      x: 10,
+   957→      y: 10 + form.placeholders.length * 5,
+   958→      width: 35,
+   959→      height: 25,
+   960→      borderRadius: 4,
+   961→    }
+   962→    setForm((f) => ({
+   963→      ...f,
+   964→      layout: 'custom',
+   965→      placeholders: [...f.placeholders, newPh],
+   966→    }))
+   967→    setSelectedPlaceholder(form.placeholders.length)
+   968→  }
+   969→
+   970→  function handleAddQrPlaceholder() {
+   971→    const size = QR_PLACEHOLDER_SIZE // ~15% width, centered near the bottom
+   972→    const newPh: Placeholder = {
+   973→      x: (100 - size) / 2,
+   974→      y: 100 - size - 5,
+   975→      width: size,
+   976→      height: size,
+   977→      borderRadius: 4,
+   978→      type: 'qr',
+   979→    }
+   980→    setForm((f) => ({
+   981→      ...f,
+   982→      layout: 'custom',
+   983→      placeholders: [...f.placeholders, newPh],
+   984→    }))
+   985→    setSelectedPlaceholder(form.placeholders.length)
+   986→  }
+   987→
+   988→  function handleRemovePlaceholder(index: number) {
+   989→    setForm((f) => ({
+   990→      ...f,
+   991→      layout: 'custom',
+   992→      placeholders: f.placeholders.filter((_, i) => i !== index),
+   993→    }))
+   994→    setSelectedPlaceholder(null)
+   995→  }
+   996→
+   997→  function handleNextStep() {
+   998→    if (currentStep === 1) {
+   999→      if (!form.eventId || !form.name.trim()) {
+  1000→        toast.error('Validation Error', { description: 'Event and Name are required before proceeding.' })
+  1001→        return
+  1002→      }
+  1003→    }
+  1004→    if (currentStep === 2) {
+  1005→      if (uploading) {
+  1006→        toast.error('Please wait', { description: 'An upload is in progress. Please wait for it to complete.' })
+  1007→        return
+  1008→      }
+  1009→    }
+  1010→    setCurrentStep((s) => s + 1)
+  1011→  }
+  1012→
+  1013→  function handleSaveDraft() {
+  1014→    if (!form.eventId || !form.name.trim()) {
+  1015→      toast.error('Validation Error', { description: 'Event and Name are required to save.' })
+  1016→      if (currentStep !== 1) setCurrentStep(1)
+  1017→      return
+  1018→    }
+  1019→    if (isEditing && editingTemplateId) {
+  1020→      updateMutation.mutate({ id: editingTemplateId, data: form })
+  1021→    } else {
+  1022→      createMutation.mutate(form)
+  1023→    }
+  1024→  }
+  1025→
+  1026→  function handleSubmit() {
+  1027→    if (!form.eventId || !form.name.trim()) {
+  1028→      toast.error('Validation Error', { description: 'Event and Name are required.' })
+  1029→      setCurrentStep(1)
+  1030→      return
+  1031→    }
+  1032→    if (isEditing && editingTemplateId) {
+  1033→      updateMutation.mutate({ id: editingTemplateId, data: form })
+  1034→    } else {
+  1035→      createMutation.mutate(form)
+  1036→    }
+  1037→  }
+  1038→
+  1039→  const isPending = createMutation.isPending || updateMutation.isPending
+  1040→
+  1041→  // QR placeholder count for the wizard hint (renderer uses only the first QR)
+  1042→  const qrPlaceholderCount = form.placeholders.filter((p) => p.type === 'qr').length
+  1043→  const photoPlaceholderCount = form.placeholders.length - qrPlaceholderCount
+  1044→
+  1045→  // FACILITATOR: show read-only template browser with selection
+  1046→  if (isFacilitatorRole) {
+  1047→    return (
+  1048→      <div className="space-y-6">
+  1049→        {/* Header */}
+  1050→        <div>
+  1051→          <h1 className="text-3xl font-bold tracking-tight">Templates</h1>
+  1052→          <p className="text-muted-foreground">Browse and select photo templates for your events.</p>
+  1053→        </div>
+  1054→
+  1055→        {/* Info banner */}
+  1056→        <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 p-4 flex items-start gap-3">
+  1057→          <Palette className="size-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+  1058→          <div>
+  1059→            <p className="text-sm font-medium text-emerald-800 dark:text-emerald-300">View-Only Access</p>
+  1060→            <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-0.5">
+  1061→              You can browse and use templates created by your organization admin. To create or edit templates, contact your admin.
+  1062→            </p>
+  1063→          </div>
+  1064→        </div>
+  1065→
+  1066→        {/* Filters */}
+  1067→        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+  1068→          <div className="flex items-center gap-2">
+  1069→            <Filter className="size-4 text-muted-foreground" />
+  1070→            <span className="text-sm font-medium text-muted-foreground">Filter:</span>
+  1071→          </div>
+  1072→          <Select value={filterEventId} onValueChange={(val) => { setFilterEventId(val); setPage(1) }}>
+  1073→            <SelectTrigger className="w-full sm:w-[200px]">
+  1074→              <SelectValue placeholder="All Events" />
+  1075→            </SelectTrigger>
+  1076→            <SelectContent>
+  1077→              <SelectItem value="all">All Events</SelectItem>
+  1078→              {events.map((e) => (
+  1079→                <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
+  1080→              ))}
+  1081→            </SelectContent>
+  1082→          </Select>
+  1083→
+  1084→          {filterEventId !== 'all' && (
+  1085→            <Button variant="ghost" size="sm" onClick={() => { setFilterEventId('all'); setPage(1) }} className="gap-1">
+  1086→              <X className="size-3" />
+  1087→              Clear
+  1088→            </Button>
+  1089→          )}
+  1090→        </div>
+  1091→
+  1092→        {/* Templates Grid */}
+  1093→        {isLoading ? (
+  1094→          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+  1095→            {Array.from({ length: 6 }).map((_, i) => (
+  1096→              <Card key={i}>
+  1097→                <CardHeader>
+  1098→                  <Skeleton className="h-5 w-3/4" />
+  1099→                  <Skeleton className="h-4 w-1/2" />
+  1100→                </CardHeader>
+  1101→                <CardContent className="space-y-2">
+  1102→                  <Skeleton className="h-4 w-full" />
+  1103→                  <Skeleton className="h-4 w-2/3" />
+  1104→                </CardContent>
+  1105→              </Card>
+  1106→            ))}
+  1107→          </div>
+  1108→        ) : isError ? (
+  1109→          <Card className="border-destructive/50">
+  1110→            <CardContent className="p-6 flex flex-col items-center gap-3">
+  1111→              <p className="text-sm text-destructive">Failed to load templates.</p>
+  1112→              <Button variant="outline" size="sm" onClick={() => refetchTemplates()}>
+  1113→                Retry
+  1114→              </Button>
+  1115→            </CardContent>
+  1116→          </Card>
+  1117→        ) : templates.length === 0 ? (
+  1118→          <Card>
+  1119→            <CardContent className="flex flex-col items-center justify-center py-12">
+  1120→              <Palette className="size-12 text-emerald-400/60 mb-4" />
+  1121→              <h3 className="text-lg font-medium">No templates found</h3>
+  1122→              <p className="text-sm text-muted-foreground mt-1">
+  1123→                No templates have been created yet. Ask your organization admin to create one.
+  1124→              </p>
+  1125→            </CardContent>
+  1126→          </Card>
+  1127→        ) : (
+  1128→          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+  1129→            {templates.map((template) => (
+  1130→              <Card key={template.id} className={`hover:shadow-md transition-shadow border-l-4 ${template.active ? 'border-l-emerald-500' : 'border-l-gray-400'} overflow-hidden`}>
+  1131→                {/* Preview */}
+  1132→                <div className="px-4 pt-4">
+  1133→                  <MiniTemplatePreview template={template} />
+  1134→                </div>
+  1135→
+  1136→                <CardHeader className="pb-2 pt-3">
+  1137→                  <div className="flex items-start justify-between">
+  1138→                    <div className="space-y-1 min-w-0 flex-1">
+  1139→                      <CardTitle className="text-base truncate">{template.name}</CardTitle>
+  1140→                      <CardDescription className="truncate">{template.event.name}</CardDescription>
+  1141→                    </div>
+  1142→                    <Badge
+  1143→                      variant={template.active ? 'default' : 'secondary'}
+  1144→                      className={`ml-2 shrink-0 gap-1 ${
+  1145→                        template.active
+  1146→                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/20'
+  1147→                          : 'bg-gray-500/15 text-gray-600 dark:text-gray-400 border-gray-500/20'
+  1148→                      }`}
+  1149→                    >
+  1150→                      {template.active ? <CheckCircle2 className="size-3" /> : <XCircle className="size-3" />}
+  1151→                      {template.active ? 'Active' : 'Inactive'}
+  1152→                    </Badge>
+  1153→                  </div>
+  1154→                </CardHeader>
+  1155→
+  1156→                <CardContent className="space-y-3">
+  1157→                  {template.description && (
+  1158→                    <p className="text-sm text-muted-foreground line-clamp-2">{template.description}</p>
+  1159→                  )}
+  1160→                  <div className="flex flex-wrap gap-1.5">
+  1161→                    {template.layout && (
+  1162→                      <Badge variant="outline" className="text-xs gap-1">
+  1163→                        <LayoutGrid className="size-3" />
+  1164→                        {template.layout}
+  1165→                      </Badge>
+  1166→                    )}
+  1167→                    {template.captureMode === 'auto' && (
+  1168→                      <Badge variant="outline" className="text-xs gap-1">
+  1169→                        <Timer className="size-3" />
+  1170→                        Auto {template.captureDelay}s
+  1171→                      </Badge>
+  1172→                    )}
+  1173→                    {template.includeGif && (
+  1174→                      <Badge variant="outline" className="text-xs gap-1">
+  1175→                        <Camera className="size-3" />
+  1176→                        GIF
+  1177→                      </Badge>
+  1178→                    )}
+  1179→                    {template.printAuto && (
+  1180→                      <Badge variant="outline" className="text-xs gap-1">
+  1181→                        <Printer className="size-3" />
+  1182→                        Auto Print
+  1183→                      </Badge>
+  1184→                    )}
+  1185→                    {template.emailAuto && (
+  1186→                      <Badge variant="outline" className="text-xs gap-1">
+  1187→                        <Mail className="size-3" />
+  1188→                        Auto Email
+  1189→                      </Badge>
+  1190→                    )}
+  1191→                  </div>
+  1192→                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
+  1193→                    <span className="text-xs text-muted-foreground">
+  1194→                      {format(new Date(template.createdAt), 'MMM d, yyyy')}
+  1195→                    </span>
+  1196→                    <Button
+  1197→                      size="sm"
+  1198→                      className="gap-1.5 h-8 text-xs bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+  1199→                      onClick={() => {
+  1200→                        const store = useAppStore.getState()
+  1201→                        store.setSelectedTemplateId(template.id)
+  1202→                        store.setCurrentPage('live-display')
+  1203→                        toast.success('Template selected', { description: `Using "${template.name}" — opening Live Display.` })
+  1204→                      }}
+  1205→                    >
+  1206→                      <Camera className="size-3.5" />
+  1207→                      Use Template
+  1208→                    </Button>
+  1209→                  </div>
+  1210→                </CardContent>
+  1211→              </Card>
+  1212→            ))}
+  1213→          </div>
+  1214→        )}
+  1215→
+  1216→        {/* Pagination */}
+  1217→        {totalPages > 1 && (
+  1218→          <div className="flex items-center justify-center gap-2 pt-4">
+  1219→            <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+  1220→              Previous
+  1221→            </Button>
+  1222→            <span className="text-sm text-muted-foreground">
+  1223→              Page {page} of {totalPages}
+  1224→            </span>
+  1225→            <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+  1226→              Next
+  1227→            </Button>
+  1228→          </div>
+  1229→        )}
+  1230→      </div>
+  1231→    )
+  1232→  }
+  1233→
+  1234→  return (
+  1235→    <div className="space-y-6">
+  1236→      {/* Header */}
+  1237→      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+  1238→        <div>
+  1239→          <h1 className="text-3xl font-bold tracking-tight">Templates</h1>
+  1240→          <p className="text-muted-foreground">Design and manage photo templates for your events.</p>
+  1241→        </div>
+  1242→        <Button onClick={openCreate} className="gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white">
+  1243→          <Plus className="size-4" />
+  1244→          Create Template
+  1245→        </Button>
+  1246→      </div>
+  1247→
+  1248→      {/* Filters */}
+  1249→      <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+  1250→        <div className="flex items-center gap-2">
+  1251→          <Filter className="size-4 text-muted-foreground" />
+  1252→          <span className="text-sm font-medium text-muted-foreground">Filter:</span>
+  1253→        </div>
+  1254→        <Select value={filterEventId} onValueChange={(val) => { setFilterEventId(val); setPage(1) }}>
+  1255→          <SelectTrigger className="w-full sm:w-[200px]">
+  1256→            <SelectValue placeholder="All Events" />
+  1257→          </SelectTrigger>
+  1258→          <SelectContent>
+  1259→            <SelectItem value="all">All Events</SelectItem>
+  1260→            {events.map((e) => (
+  1261→              <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
+  1262→            ))}
+  1263→          </SelectContent>
+  1264→        </Select>
+  1265→
+  1266→        {filterEventId !== 'all' && (
+  1267→          <Button variant="ghost" size="sm" onClick={() => { setFilterEventId('all'); setPage(1) }} className="gap-1">
+  1268→            <X className="size-3" />
+  1269→            Clear
+  1270→          </Button>
+  1271→        )}
+  1272→      </div>
+  1273→
+  1274→      {/* Templates Grid */}
+  1275→      {isLoading ? (
+  1276→        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+  1277→          {Array.from({ length: 6 }).map((_, i) => (
+  1278→            <Card key={i}>
+  1279→              <CardHeader>
+  1280→                <Skeleton className="h-5 w-3/4" />
+  1281→                <Skeleton className="h-4 w-1/2" />
+  1282→              </CardHeader>
+  1283→              <CardContent className="space-y-2">
+  1284→                <Skeleton className="h-4 w-full" />
+  1285→                <Skeleton className="h-4 w-2/3" />
+  1286→              </CardContent>
+  1287→            </Card>
+  1288→          ))}
+  1289→        </div>
+  1290→      ) : isError ? (
+  1291→        <Card className="border-destructive/50">
+  1292→          <CardContent className="p-6 flex flex-col items-center gap-3">
+  1293→            <p className="text-sm text-destructive">Failed to load templates.</p>
+  1294→            <Button variant="outline" size="sm" onClick={() => refetchTemplates()}>
+  1295→              Retry
+  1296→            </Button>
+  1297→          </CardContent>
+  1298→        </Card>
+  1299→      ) : templates.length === 0 ? (
+  1300→        <Card>
+  1301→          <CardContent className="flex flex-col items-center justify-center py-12">
+  1302→            <Palette className="size-12 text-emerald-400/60 mb-4" />
+  1303→            <h3 className="text-lg font-medium">No templates found</h3>
+  1304→            <p className="text-sm text-muted-foreground mt-1">
+  1305→              Create a template or adjust your filters to see results.
+  1306→            </p>
+  1307→          </CardContent>
+  1308→        </Card>
+  1309→      ) : (
+  1310→        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+  1311→          {templates.map((template) => (
+  1312→            <Card key={template.id} className="hover:shadow-md transition-shadow border-l-4 border-l-emerald-500 overflow-hidden">
+  1313→              {/* Preview */}
+  1314→              <div className="px-4 pt-4">
+  1315→                <MiniTemplatePreview template={template} />
+  1316→              </div>
+  1317→
+  1318→              <CardHeader className="pb-2 pt-3">
+  1319→                <div className="flex items-start justify-between">
+  1320→                  <div className="space-y-1 min-w-0 flex-1">
+  1321→                    <CardTitle className="text-base truncate">{template.name}</CardTitle>
+  1322→                    <CardDescription className="truncate">{template.event.name}</CardDescription>
+  1323→                  </div>
+  1324→                  <Badge
+  1325→                    variant={template.active ? 'default' : 'secondary'}
+  1326→                    className={`ml-2 shrink-0 gap-1 ${
+  1327→                      template.active
+  1328→                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/20'
+  1329→                        : 'bg-gray-500/15 text-gray-600 dark:text-gray-400 border-gray-500/20'
+  1330→                    }`}
+  1331→                  >
+  1332→                    {template.active ? <CheckCircle2 className="size-3" /> : <XCircle className="size-3" />}
+  1333→                    {template.active ? 'Active' : 'Inactive'}
+  1334→                  </Badge>
+  1335→                </div>
+  1336→              </CardHeader>
+  1337→
+  1338→              <CardContent className="space-y-3">
+  1339→                {template.description && (
+  1340→                  <p className="text-sm text-muted-foreground line-clamp-2">{template.description}</p>
+  1341→                )}
+  1342→                <div className="flex flex-wrap gap-1.5">
+  1343→                  {template.layout && (
+  1344→                    <Badge variant="outline" className="text-xs gap-1">
+  1345→                      <LayoutGrid className="size-3" />
+  1346→                      {template.layout}
+  1347→                    </Badge>
+  1348→                  )}
+  1349→                  {template.captureMode === 'auto' && (
+  1350→                    <Badge variant="outline" className="text-xs gap-1">
+  1351→                      <Timer className="size-3" />
+  1352→                      Auto {template.captureDelay}s
+  1353→                    </Badge>
+  1354→                  )}
+  1355→                  {template.includeGif && (
+  1356→                    <Badge variant="outline" className="text-xs gap-1">
+  1357→                      <Camera className="size-3" />
+  1358→                      GIF
+  1359→                    </Badge>
+  1360→                  )}
+  1361→                  {template.printAuto && (
+  1362→                    <Badge variant="outline" className="text-xs gap-1">
+  1363→                      <Printer className="size-3" />
+  1364→                      Auto Print
+  1365→                    </Badge>
+  1366→                  )}
+  1367→                  {template.emailAuto && (
+  1368→                    <Badge variant="outline" className="text-xs gap-1">
+  1369→                      <Mail className="size-3" />
+  1370→                      Auto Email
+  1371→                    </Badge>
+  1372→                  )}
+  1373→                </div>
+  1374→                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
+  1375→                  <span className="text-xs text-muted-foreground">
+  1376→                    {format(new Date(template.createdAt), 'MMM d, yyyy')}
+  1377→                  </span>
+  1378→                  <div className="flex flex-wrap items-center gap-1">
+  1379→                    <Button
+  1380→                      size="sm"
+  1381→                      className="gap-1 h-7 text-xs bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+  1382→                      onClick={() => {
+  1383→                        const store = useAppStore.getState()
+  1384→                        store.setSelectedTemplateId(template.id)
+  1385→                        store.setCurrentPage('live-display')
+  1386→                        toast.success('Template selected', { description: `Using "${template.name}" — opening Live Display.` })
+  1387→                      }}
+  1388→                    >
+  1389→                      <Camera className="size-3" />
+  1390→                      Use
+  1391→                    </Button>
+  1392→                    <Button
+  1393→                      variant="ghost"
+  1394→                      size="sm"
+  1395→                      className="gap-1 h-7 text-xs"
+  1396→                      onClick={() => openEdit(template)}
+  1397→                    >
+  1398→                      <Pencil className="size-3" />
+  1399→                    </Button>
+  1400→                    <Button
+  1401→                      variant="ghost"
+  1402→                      size="sm"
+  1403→                      className="gap-1 h-7 text-xs"
+  1404→                      onClick={() => duplicateMutation.mutate(template)}
+  1405→                      disabled={duplicateMutation.isPending}
+  1406→                    >
+  1407→                      <Copy className="size-3" />
+  1408→                    </Button>
+  1409→                    <Button
+  1410→                      variant="ghost"
+  1411→                      size="sm"
+  1412→                      className="gap-1 h-7 text-xs"
+  1413→                      onClick={() => toggleActiveMutation.mutate({ id: template.id, active: !template.active })}
+  1414→                      disabled={toggleActiveMutation.isPending}
+  1415→                    >
+  1416→                      {template.active ? <XCircle className="size-3" /> : <CheckCircle2 className="size-3" />}
+  1417→                    </Button>
+  1418→                    <Button
+  1419→                      variant="ghost"
+  1420→                      size="sm"
+  1421→                      className="gap-1 h-7 text-xs text-destructive hover:text-destructive"
+  1422→                      onClick={() => { setDeletingTemplateId(template.id); setDeleteDialogOpen(true) }}
+  1423→                    >
+  1424→                      <Trash2 className="size-3" />
+  1425→                    </Button>
+  1426→                  </div>
+  1427→                </div>
+  1428→              </CardContent>
+  1429→            </Card>
+  1430→          ))}
+  1431→        </div>
+  1432→      )}
+  1433→
+  1434→      {/* Pagination */}
+  1435→      {totalPages > 1 && (
+  1436→        <div className="flex items-center justify-center gap-2 pt-4">
+  1437→          <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+  1438→            Previous
+  1439→          </Button>
+  1440→          <span className="text-sm text-muted-foreground">
+  1441→            Page {page} of {totalPages}
+  1442→          </span>
+  1443→          <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
+  1444→            Next
+  1445→          </Button>
+  1446→        </div>
+  1447→      )}
+  1448→
+  1449→      {/* Delete Confirmation Dialog */}
+  1450→      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+  1451→        <AlertDialogContent>
+  1452→          <AlertDialogHeader>
+  1453→            <AlertDialogTitle>Delete Template</AlertDialogTitle>
+  1454→            <AlertDialogDescription>
+  1455→              Are you sure you want to delete this template? This action cannot be undone.
+  1456→            </AlertDialogDescription>
+  1457→          </AlertDialogHeader>
+  1458→          <AlertDialogFooter>
+  1459→            <AlertDialogCancel>Cancel</AlertDialogCancel>
+  1460→            <AlertDialogAction
+  1461→              onClick={() => deletingTemplateId && deleteMutation.mutate(deletingTemplateId)}
+  1462→              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+  1463→            >
+
+[showing lines 764-1463 of 2058; use offset=1464 with limit to continue reading]
