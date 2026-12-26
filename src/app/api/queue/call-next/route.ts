@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg } from '@/lib/auth';
+import { sendMail } from '@/lib/mailer';
 
 /** Sentinel error for expected conflicts inside the transaction. */
 class ConflictError extends Error {}
@@ -75,7 +76,39 @@ export async function POST(request: NextRequest) {
       isolationLevel: 'Serializable',
     });
 
-    return successResponse(entry, 200);
+    // Best-effort email notification: if the next guest registered an email,
+    // notify them they're up. Email issues must NEVER fail the call-next API.
+    let emailSent = false;
+    let emailProvider: string | undefined;
+    let emailError: string | null = null;
+
+    if (entry.email && entry.email.trim() !== '') {
+      const eventName = entry.event?.name || event.name;
+      try {
+        const result = await sendMail({
+          to: entry.email,
+          subject: `You're next in line — ${eventName}`,
+          text:
+            `Hi ${entry.name}!\n\n` +
+            `You're next in line for "${eventName}" (queue position #${entry.position}).\n\n` +
+            `Please proceed to the photobooth now. Enjoy!`,
+          sessionId: entry.sessionId ?? undefined,
+        });
+        emailSent = result.sent;
+        emailProvider = result.provider;
+        emailError = result.error ?? null;
+      } catch (mailErr: any) {
+        emailError = mailErr?.message || 'Queue notify email failed';
+        console.warn('[Queue] Notify email failed:', emailError);
+      }
+    }
+
+    return successResponse({
+      ...entry,
+      emailSent,
+      emailProvider: emailProvider ?? null,
+      emailError,
+    }, 200);
   } catch (err: any) {
     if (err instanceof ConflictError) {
       return errorResponse(err.message, 409);
