@@ -6,16 +6,21 @@ import { uploadFile, isSupabaseConfigured } from '@/lib/supabase-storage'
 import { randomUUID } from 'crypto'
 
 /**
- * POST /api/photo-shares — create a digital-copy share for a photo strip.
+ * POST /api/photo-shares — create a digital-copy share (photo or boomerang video).
  *
- * Body: { photoDataUrl, sessionId? }
+ * Body: { mediaType?: 'photo' | 'video' (default 'photo'), photoDataUrl?, videoDataUrl?, sessionId? }
+ * - photo: { photoDataUrl } — a compact JPEG/PNG/WebP image dataUrl (max 8 MB)
+ * - video: { videoDataUrl } — a `data:video/webm;base64,...` string (max 25 MB)
  *
- * 1. Uploads the photo (compact JPEG dataUrl) to Supabase Storage → public URL
+ * 1. Uploads the media to Supabase Storage ("shares" bucket) → public URL
  * 2. Reads the admin-configured expiration (AppSetting "photo_share_expiration_hours")
- * 3. Creates a PhotoShare row with a short unique token
+ * 3. Creates a PhotoShare row with a short unique token and the appropriate mediaType
  *
- * The client then encodes `${origin}/?scan=${token}` as a QR code printed on the strip.
+ * The client then encodes `${origin}/s/${token}` as a QR code printed on the strip.
  */
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024 // 8 MB
+const MAX_VIDEO_BYTES = 25 * 1024 * 1024 // 25 MB
+
 export async function POST(request: NextRequest) {
   try {
     const ctx = await getAuthContext()
@@ -24,30 +29,65 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json()
-    const { photoDataUrl, sessionId } = body as {
+    const {
+      mediaType = 'photo',
+      photoDataUrl,
+      videoDataUrl,
+      sessionId,
+    } = body as {
+      mediaType?: string
       photoDataUrl?: string
+      videoDataUrl?: string
       sessionId?: string
     }
 
-    if (!photoDataUrl || typeof photoDataUrl !== 'string' || !photoDataUrl.startsWith('data:image/')) {
-      return errorResponse('A valid image dataUrl is required', 400)
+    const isVideo = mediaType === 'video'
+    const isPhoto = mediaType === 'photo' || mediaType === undefined
+    if (!isVideo && !isPhoto) {
+      return errorResponse("mediaType must be 'photo' or 'video'", 400)
     }
 
-    // Decode the dataUrl
-    const match = photoDataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/)
-    if (!match) {
-      return errorResponse('Unsupported image dataUrl format (use PNG or JPEG)', 400)
-    }
-    const mimeType = match[1]
-    const buffer = Buffer.from(match[2], 'base64')
-    if (buffer.length > 8 * 1024 * 1024) {
-      return errorResponse('Image too large (max 8 MB)', 400)
+    let mimeType: string
+    let buffer: Buffer
+    let filename: string
+
+    if (isVideo) {
+      // ── Boomerang video (webm) ──────────────────────────────────────
+      if (!videoDataUrl || typeof videoDataUrl !== 'string' || !videoDataUrl.startsWith('data:video/')) {
+        return errorResponse('A valid video dataUrl is required', 400)
+      }
+      const videoMatch = videoDataUrl.match(/^data:(video\/webm);base64,(.+)$/)
+      if (!videoMatch) {
+        return errorResponse('Unsupported video dataUrl format (use video/webm)', 400)
+      }
+      mimeType = videoMatch[1]
+      buffer = Buffer.from(videoMatch[2], 'base64')
+      if (buffer.length > MAX_VIDEO_BYTES) {
+        return errorResponse('Video too large (max 25 MB)', 413)
+      }
+      filename = `${Date.now()}-${randomUUID().slice(0, 8)}.webm`
+    } else {
+      // ── Static photo strip ──────────────────────────────────────────
+      if (!photoDataUrl || typeof photoDataUrl !== 'string' || !photoDataUrl.startsWith('data:image/')) {
+        return errorResponse('A valid image dataUrl is required', 400)
+      }
+      const match = photoDataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/)
+      if (!match) {
+        return errorResponse('Unsupported image dataUrl format (use PNG or JPEG)', 400)
+      }
+      mimeType = match[1]
+      buffer = Buffer.from(match[2], 'base64')
+      if (buffer.length > MAX_IMAGE_BYTES) {
+        return errorResponse('Image too large (max 8 MB)', 400)
+      }
+      const ext = mimeType === 'image/png' ? '.png' : '.jpg'
+      filename = `${Date.now()}-${randomUUID().slice(0, 8)}${ext}`
     }
 
     // Supabase Storage is required — the digital copy must be publicly reachable
     const supabaseReady = await isSupabaseConfigured()
     if (!supabaseReady) {
-      return errorResponse('Photo sharing requires Supabase Storage to be configured', 503)
+      return errorResponse('Storage not configured — cannot save share', 503)
     }
 
     // Resolve expiration setting (hours). 0 = never expires. Default: 7 days.
@@ -73,8 +113,6 @@ export async function POST(request: NextRequest) {
     }
 
     // Upload to storage
-    const ext = mimeType === 'image/png' ? '.png' : '.jpg'
-    const filename = `${Date.now()}-${randomUUID().slice(0, 8)}${ext}`
     const result = await uploadFile(buffer, filename, 'shares', mimeType)
 
     // Create share record with a short unique token (retry on collision)
@@ -86,6 +124,7 @@ export async function POST(request: NextRequest) {
           data: {
             token,
             photoUrl: result.url,
+            mediaType: isVideo ? 'video' : 'photo',
             sessionId: session?.id ?? null,
             expiresAt,
           },
@@ -97,10 +136,13 @@ export async function POST(request: NextRequest) {
     }
     if (!created) return errorResponse('Failed to generate a unique share token', 500)
 
+    const origin = request.nextUrl.origin
     return successResponse(
       {
         token: created.token,
+        shareUrl: `${origin}/s/${created.token}`,
         photoUrl: created.photoUrl,
+        mediaType: created.mediaType,
         expiresAt: created.expiresAt ? created.expiresAt.toISOString() : null,
         expirationHours: hours,
       },

@@ -121,10 +121,17 @@ export async function PATCH(
 
     const { id } = await params;
     const body = await request.json();
-    const { status } = body;
+    const { status, retakeCount, retakeUsed } = body as {
+      status?: string;
+      retakeCount?: number;
+      retakeUsed?: boolean;
+    };
 
-    if (!status) {
-      return errorResponse('Status is required for PATCH', 400);
+    const hasStatus = typeof status === 'string' && status !== '';
+    const hasRetakeUpdate = retakeCount !== undefined || retakeUsed === true;
+
+    if (!hasStatus && !hasRetakeUpdate) {
+      return errorResponse('Status is required for PATCH (or pass retakeCount/retakeUsed)', 400);
     }
 
     const existing = await db.session.findUnique({
@@ -140,18 +147,34 @@ export async function PATCH(
       return errorResponse('You can only update sessions in your organization', 403);
     }
 
-    if (!VALID_STATUSES.includes(status)) {
-      return errorResponse(`Status must be one of: ${VALID_STATUSES.join(', ')}`, 400);
-    }
-    if (!SESSION_TRANSITIONS[existing.status]?.includes(status)) {
-      return errorResponse(`Cannot transition from ${existing.status} to ${status}. Allowed: ${SESSION_TRANSITIONS[existing.status]?.join(', ') || 'none'}`, 400);
+    const updateData: any = {};
+
+    // Status transition (only when status is provided)
+    if (hasStatus) {
+      if (!VALID_STATUSES.includes(status)) {
+        return errorResponse(`Status must be one of: ${VALID_STATUSES.join(', ')}`, 400);
+      }
+      if (!SESSION_TRANSITIONS[existing.status]?.includes(status)) {
+        return errorResponse(`Cannot transition from ${existing.status} to ${status}. Allowed: ${SESSION_TRANSITIONS[existing.status]?.join(', ') || 'none'}`, 400);
+      }
+      updateData.status = status;
+      if (status === 'IN_PROGRESS' && !existing.startedAt) updateData.startedAt = new Date();
+      if (status === 'COMPLETED') {
+        if (!existing.startedAt) updateData.startedAt = new Date();
+        updateData.completedAt = new Date();
+      }
     }
 
-    const updateData: any = { status };
-    if (status === 'IN_PROGRESS' && !existing.startedAt) updateData.startedAt = new Date();
-    if (status === 'COMPLETED') {
-      if (!existing.startedAt) updateData.startedAt = new Date();
-      updateData.completedAt = new Date();
+    // Retake tracking
+    // - retakeUsed: true → atomically increment retakeCount by 1
+    // - retakeCount → set an absolute value (clamped 0-99)
+    if (retakeUsed === true) {
+      updateData.retakeCount = { increment: 1 };
+    } else if (retakeCount !== undefined) {
+      if (typeof retakeCount !== 'number' || !Number.isInteger(retakeCount)) {
+        return errorResponse('retakeCount must be an integer', 400);
+      }
+      updateData.retakeCount = Math.max(0, Math.min(99, retakeCount));
     }
 
     const session = await db.session.update({

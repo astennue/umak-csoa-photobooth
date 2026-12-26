@@ -203,6 +203,9 @@ interface TemplateItem {
   printAuto: boolean
   emailAuto: boolean
   qrCode: boolean
+  retakeLimit: number
+  emailStatic: boolean
+  emailBoomerang: boolean
   active: boolean
   settings: string | null
   createdAt: string
@@ -228,6 +231,9 @@ interface TemplateFormData {
   printAuto: boolean
   emailAuto: boolean
   qrCode: boolean
+  retakeLimit: number
+  emailStatic: boolean
+  emailBoomerang: boolean
   active: boolean
 }
 
@@ -244,6 +250,9 @@ const emptyForm: TemplateFormData = {
   printAuto: false,
   emailAuto: false,
   qrCode: true,
+  retakeLimit: 2,
+  emailStatic: true,
+  emailBoomerang: true,
   active: true,
 }
 
@@ -882,6 +891,9 @@ export default function TemplatesPage() {
           printAuto: data.printAuto,
           emailAuto: data.emailAuto,
           qrCode: data.qrCode,
+          retakeLimit: data.retakeLimit,
+          emailStatic: data.emailStatic,
+          emailBoomerang: data.emailBoomerang,
           active: data.active,
         }),
       })
@@ -917,6 +929,9 @@ export default function TemplatesPage() {
           printAuto: data.printAuto,
           emailAuto: data.emailAuto,
           qrCode: data.qrCode,
+          retakeLimit: data.retakeLimit,
+          emailStatic: data.emailStatic,
+          emailBoomerang: data.emailBoomerang,
           active: data.active,
         }),
       })
@@ -974,6 +989,9 @@ export default function TemplatesPage() {
           printAuto: template.printAuto,
           emailAuto: template.emailAuto,
           qrCode: template.qrCode,
+          retakeLimit: template.retakeLimit ?? 2,
+          emailStatic: template.emailStatic !== false,
+          emailBoomerang: template.emailBoomerang !== false,
           active: true,
         }),
       })
@@ -1047,6 +1065,9 @@ export default function TemplatesPage() {
       printAuto: template.printAuto,
       emailAuto: template.emailAuto,
       qrCode: template.qrCode !== false, // default ON for legacy templates
+      retakeLimit: typeof template.retakeLimit === 'number' ? template.retakeLimit : 2,
+      emailStatic: template.emailStatic !== false, // default ON for legacy templates
+      emailBoomerang: template.emailBoomerang !== false, // default ON for legacy templates
       active: template.active,
     })
     setIsEditing(true)
@@ -2211,6 +2232,74 @@ export default function TemplatesPage() {
                       <Switch
                         checked={form.qrCode}
                         onCheckedChange={(val) => setForm((f) => ({ ...f, qrCode: val }))}
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4">
+                      <div className="flex items-center gap-3">
+                        <div className="rounded-full bg-amber-100 dark:bg-amber-900/30 p-2">
+                          <Timer className="size-4 text-amber-600 dark:text-amber-400" />
+                        </div>
+                        <div>
+                          <Label htmlFor="retakeLimit" className="text-sm font-medium">Retake Limit</Label>
+                          <p id="retakeLimit-help" className="text-xs text-muted-foreground max-w-xs">
+                            How many times guests can retake (whole or specific frames) per session. 0 = no retakes.
+                          </p>
+                        </div>
+                      </div>
+                      <Input
+                        id="retakeLimit"
+                        type="number"
+                        min={0}
+                        max={10}
+                        step={1}
+                        value={form.retakeLimit}
+                        onChange={(e) => {
+                          const parsed = parseInt(e.target.value, 10)
+                          if (Number.isNaN(parsed)) {
+                            setForm((f) => ({ ...f, retakeLimit: 0 }))
+                          } else {
+                            setForm((f) => ({ ...f, retakeLimit: Math.max(0, Math.min(10, parsed)) }))
+                          }
+                        }}
+                        className="w-20 text-center"
+                        aria-describedby="retakeLimit-help"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4">
+                      <div className="flex items-center gap-3">
+                        <div className="rounded-full bg-emerald-100 dark:bg-emerald-900/30 p-2">
+                          <ImageIcon className="size-4 text-emerald-600 dark:text-emerald-400" />
+                        </div>
+                        <div>
+                          <Label className="text-sm font-medium">Email Static Photo</Label>
+                          <p className="text-xs text-muted-foreground">
+                            Email the static composite to the guest after the session
+                          </p>
+                        </div>
+                      </div>
+                      <Switch
+                        checked={form.emailStatic}
+                        onCheckedChange={(val) => setForm((f) => ({ ...f, emailStatic: val }))}
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4">
+                      <div className="flex items-center gap-3">
+                        <div className="rounded-full bg-emerald-100 dark:bg-emerald-900/30 p-2">
+                          <Mail className="size-4 text-emerald-600 dark:text-emerald-400" />
+                        </div>
+                        <div>
+                          <Label className="text-sm font-medium">Email Boomerang</Label>
+                          <p className="text-xs text-muted-foreground">
+                            Email the boomerang video link to the guest after the session
+                          </p>
+                        </div>
+                      </div>
+                      <Switch
+                        checked={form.emailBoomerang}
+                        onCheckedChange={(val) => setForm((f) => ({ ...f, emailBoomerang: val }))}
                       />
                     </div>
                   </div>

@@ -44,6 +44,7 @@ export async function GET(
     return successResponse({
       token: share.token,
       photoUrl: expired ? null : share.photoUrl,
+      mediaType: share.mediaType,
       expired,
       expiresAt: share.expiresAt ? share.expiresAt.toISOString() : null,
       createdAt: share.createdAt.toISOString(),
