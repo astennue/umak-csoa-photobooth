@@ -215,6 +215,90 @@ function ReorderButtons({
   )
 }
 
+// --- Per-entry action buttons (shared by table view + mobile card list) ---
+// variant "table": right-aligned, compact, labels hidden below xl (desktop parity)
+// variant "card" : wrapped row with always-visible labels (mobile card list)
+function QueueEntryActions({
+  entry,
+  onStatusChange,
+  variant = 'table',
+}: {
+  entry: QueueEntry
+  onStatusChange: (id: string, status: string) => void
+  variant?: 'table' | 'card'
+}) {
+  const transitions = STATUS_TRANSITIONS[entry.status] || []
+  if (transitions.length === 0) {
+    return <span className="text-xs text-muted-foreground">—</span>
+  }
+  const labelClass = variant === 'table' ? 'hidden xl:inline' : ''
+  return (
+    <div
+      className={
+        variant === 'table'
+          ? 'flex items-center justify-end gap-1'
+          : 'flex flex-wrap items-center gap-1.5'
+      }
+    >
+      {transitions.includes('NOTIFIED') && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 text-xs gap-1 border-cyan-300 text-cyan-700 hover:bg-cyan-50 dark:border-cyan-700 dark:text-cyan-400 dark:hover:bg-cyan-950"
+          onClick={() => onStatusChange(entry.id, 'NOTIFIED')}
+        >
+          <Bell className="size-3" />
+          <span className={labelClass}>Notify</span>
+        </Button>
+      )}
+      {transitions.includes('ACTIVE') && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 text-xs gap-1 border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-400 dark:hover:bg-emerald-950"
+          onClick={() => onStatusChange(entry.id, 'ACTIVE')}
+        >
+          <Play className="size-3" />
+          <span className={labelClass}>Activate</span>
+        </Button>
+      )}
+      {transitions.includes('COMPLETED') && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 text-xs gap-1 border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-400 dark:hover:bg-slate-800"
+          onClick={() => onStatusChange(entry.id, 'COMPLETED')}
+        >
+          <CheckCircle2 className="size-3" />
+          <span className={labelClass}>Complete</span>
+        </Button>
+      )}
+      {transitions.includes('SKIPPED') && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 text-xs gap-1 border-orange-300 text-orange-700 hover:bg-orange-50 dark:border-orange-700 dark:text-orange-400 dark:hover:bg-orange-950"
+          onClick={() => onStatusChange(entry.id, 'SKIPPED')}
+        >
+          <SkipForward className="size-3" />
+          <span className={labelClass}>Skip</span>
+        </Button>
+      )}
+      {transitions.includes('CANCELLED') && (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 text-xs gap-1 border-red-300 text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-400 dark:hover:bg-red-950"
+          onClick={() => onStatusChange(entry.id, 'CANCELLED')}
+        >
+          <XCircle className="size-3" />
+          <span className={labelClass}>Cancel</span>
+        </Button>
+      )}
+    </div>
+  )
+}
+
 // --- Queue Card for Board View ---
 function QueueCard({
   entry,
@@ -823,7 +907,9 @@ export default function QueuePage() {
                 <p className="text-sm">Add someone to the queue to get started.</p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+              {/* Table (md and up) — mobile gets the card list below */}
+              <div className="hidden md:block overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -875,65 +961,7 @@ export default function QueuePage() {
                             {getTimeWaiting(entry.createdAt, entry.completedAt, entry.status)}
                           </TableCell>
                           <TableCell className="text-right">
-                            {!isTerminal && (
-                              <div className="flex items-center justify-end gap-1">
-                                {transitions.includes('NOTIFIED') && (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-7 text-xs gap-1 border-cyan-300 text-cyan-700 hover:bg-cyan-50 dark:border-cyan-700 dark:text-cyan-400 dark:hover:bg-cyan-950"
-                                    onClick={() => handleStatusChange(entry.id, 'NOTIFIED')}
-                                  >
-                                    <Bell className="size-3" />
-                                    <span className="hidden xl:inline">Notify</span>
-                                  </Button>
-                                )}
-                                {transitions.includes('ACTIVE') && (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-7 text-xs gap-1 border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-400 dark:hover:bg-emerald-950"
-                                    onClick={() => handleStatusChange(entry.id, 'ACTIVE')}
-                                  >
-                                    <Play className="size-3" />
-                                    <span className="hidden xl:inline">Activate</span>
-                                  </Button>
-                                )}
-                                {transitions.includes('COMPLETED') && (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-7 text-xs gap-1 border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-400 dark:hover:bg-slate-800"
-                                    onClick={() => handleStatusChange(entry.id, 'COMPLETED')}
-                                  >
-                                    <CheckCircle2 className="size-3" />
-                                    <span className="hidden xl:inline">Complete</span>
-                                  </Button>
-                                )}
-                                {transitions.includes('SKIPPED') && (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-7 text-xs gap-1 border-orange-300 text-orange-700 hover:bg-orange-50 dark:border-orange-700 dark:text-orange-400 dark:hover:bg-orange-950"
-                                    onClick={() => handleStatusChange(entry.id, 'SKIPPED')}
-                                  >
-                                    <SkipForward className="size-3" />
-                                    <span className="hidden xl:inline">Skip</span>
-                                  </Button>
-                                )}
-                                {transitions.includes('CANCELLED') && (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-7 text-xs gap-1 border-red-300 text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-400 dark:hover:bg-red-950"
-                                    onClick={() => handleStatusChange(entry.id, 'CANCELLED')}
-                                  >
-                                    <XCircle className="size-3" />
-                                    <span className="hidden xl:inline">Cancel</span>
-                                  </Button>
-                                )}
-                              </div>
-                            )}
+                            <QueueEntryActions entry={entry} onStatusChange={handleStatusChange} />
                             {isTerminal && (
                               <span className="text-xs text-muted-foreground">—</span>
                             )}
@@ -944,6 +972,47 @@ export default function QueuePage() {
                   </TableBody>
                 </Table>
               </div>
+
+              {/* Mobile card list (below md) — mirrors the table above */}
+              <div className="md:hidden divide-y">
+                {entries.map((entry) => (
+                  <div key={entry.id} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-medium truncate">
+                          <span className="font-mono text-muted-foreground mr-1.5">#{entry.position}</span>
+                          {entry.name}
+                        </p>
+                        <p className="text-xs text-muted-foreground truncate">{entry.event?.name || '—'}</p>
+                      </div>
+                      <QueueStatusBadge status={entry.status} />
+                    </div>
+                    <div className="space-y-1 text-xs text-muted-foreground">
+                      {entry.email && <p className="truncate">{entry.email}</p>}
+                      <p>Waiting: {getTimeWaiting(entry.createdAt, entry.completedAt, entry.status)}</p>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {isReorderable(entry) && (
+                        <ReorderButtons
+                          entry={entry}
+                          onMove={handleMove}
+                          canMoveUp={!!getReorderNeighbor(entry, -1)}
+                          canMoveDown={!!getReorderNeighbor(entry, 1)}
+                          disabled={reorderMutation.isPending}
+                        />
+                      )}
+                      <div className="flex-1 min-w-0 flex justify-end">
+                        <QueueEntryActions
+                          entry={entry}
+                          onStatusChange={handleStatusChange}
+                          variant="card"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              </>
             )}
           </CardContent>
         </Card>

@@ -116,6 +116,46 @@ function getRoleBadge(role: string) {
   )
 }
 
+// ─── Per-row actions (shared by the desktop table and mobile card list) ──────
+
+function UserRowActions({
+  user,
+  currentRole,
+  currentOrgId,
+  onEdit,
+  onDelete,
+}: {
+  user: UserRecord
+  currentRole: string | undefined
+  currentOrgId: string | undefined
+  onEdit: (user: UserRecord) => void
+  onDelete: (user: UserRecord) => void
+}) {
+  if (!(currentRole === 'SUPER_ADMIN' || (currentRole === 'ORG_ADMIN' && user.role === 'FACILITATOR' && user.organizationId === currentOrgId))) {
+    return null
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className="size-8">
+          <MoreHorizontal className="size-4" />
+          <span className="sr-only">User actions</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onClick={() => onEdit(user)}>
+          <Pencil className="size-4 mr-2" />
+          Edit
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onDelete(user)} className="text-red-600 dark:text-red-400">
+          <Trash2 className="size-4 mr-2" />
+          Delete
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 // ─── Password Cell ────────────────────────────────────────────────────────────
 
 function PasswordCell({ password }: { password: string | null }) {
@@ -439,7 +479,9 @@ export default function UsersPage() {
               </Button>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+              {/* Table view (md and up) */}
+              <div className="hidden md:block overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -492,45 +534,62 @@ export default function UsersPage() {
                           </Badge>
                         </TableCell>
                         <TableCell>
-                          {(currentRole === 'SUPER_ADMIN' || (currentRole === 'ORG_ADMIN' && user.role === 'FACILITATOR' && user.organizationId === currentOrgId)) && (
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button variant="ghost" size="icon" className="size-8">
-                                  <MoreHorizontal className="size-4" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end">
-                                <DropdownMenuItem onClick={() => openEditDialog(user)}>
-                                  <Pencil className="size-4 mr-2" />
-                                  Edit
-                                </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  onClick={() => {
-                                    setSelectedUser(user)
-                                    setDeleteOpen(true)
-                                  }}
-                                  className="text-red-600 dark:text-red-400"
-                                >
-                                  <Trash2 className="size-4 mr-2" />
-                                  Delete
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          )}
+                          <UserRowActions user={user} currentRole={currentRole} currentOrgId={currentOrgId} onEdit={openEditDialog} onDelete={(u) => { setSelectedUser(u); setDeleteOpen(true) }} />
                         </TableCell>
                       </TableRow>
                     ))
                   )}
                 </TableBody>
               </Table>
-            </div>
+              </div>
+
+              {/* Mobile card list (below md) — mirrors the table above */}
+              <div className="md:hidden divide-y">
+                {filteredUsers.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2 py-8">
+                    <Users className="size-8 text-emerald-400/60" />
+                    <span className="text-muted-foreground">No users found.</span>
+                  </div>
+                ) : (
+                  filteredUsers.map((user) => (
+                    <div key={user.id} className="py-3 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium truncate">{user.name}</p>
+                          <p className="text-xs text-muted-foreground truncate">{user.email}</p>
+                        </div>
+                        <Badge
+                          variant="outline"
+                          className={
+                            user.active
+                              ? 'bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-400 dark:border-emerald-800'
+                              : 'bg-gray-100 text-gray-500 border-gray-200 dark:bg-gray-800 dark:text-gray-400 dark:border-gray-700'
+                          }
+                        >
+                          {user.active ? 'Active' : 'Inactive'}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {getRoleBadge(user.role)}
+                        {user.organization && (
+                          <span className="text-xs text-muted-foreground truncate">{user.organization.name}</span>
+                        )}
+                      </div>
+                      <div className="flex justify-end">
+                        <UserRowActions user={user} currentRole={currentRole} currentOrgId={currentOrgId} onEdit={openEditDialog} onDelete={(u) => { setSelectedUser(u); setDeleteOpen(true) }} />
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
           )}
         </CardContent>
       </Card>
 
       {/* Create User Dialog */}
       <Dialog open={createOpen} onOpenChange={(open) => { if (!open) closeCreateDialog() }}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Create New User</DialogTitle>
             <DialogDescription>
@@ -662,7 +721,7 @@ export default function UsersPage() {
 
       {/* Edit User Dialog */}
       <Dialog open={editOpen} onOpenChange={(open) => { if (!open) closeEditDialog() }}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Edit User</DialogTitle>
             <DialogDescription>

@@ -409,6 +409,49 @@ export default function SessionsPage() {
 
   const allowedTransitions = (status: string) => STATUS_TRANSITIONS[status] || []
 
+  // Shared per-row actions (dropdown) — reused by the desktop table and the
+  // mobile card list so both surfaces expose the exact same actions.
+  const SessionActions = ({ s }: { s: Session }) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className="size-8">
+          <MoreHorizontal className="size-4" />
+          <span className="sr-only">Actions</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onClick={() => openEdit(s)}>
+          <Pencil className="size-4 mr-2" />
+          Edit Session
+        </DropdownMenuItem>
+        {allowedTransitions(s.status).includes('IN_PROGRESS') && (
+          <DropdownMenuItem onClick={() => startSessionAndGoLive(s)}>
+            <Radio className="size-4 mr-2" />
+            Go Live
+          </DropdownMenuItem>
+        )}
+        {allowedTransitions(s.status).includes('COMPLETED') && (
+          <DropdownMenuItem onClick={() => handleStatusAction(s.id, 'COMPLETED')}>
+            <CheckCircle2 className="size-4 mr-2" />
+            Complete Session
+          </DropdownMenuItem>
+        )}
+        {allowedTransitions(s.status).includes('CANCELLED') && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onClick={() => handleStatusAction(s.id, 'CANCELLED')}
+              className="text-destructive focus:text-destructive"
+            >
+              <XCircle className="size-4 mr-2" />
+              Cancel Session
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -497,7 +540,8 @@ export default function SessionsPage() {
             </div>
           ) : (
             <>
-              <div className="overflow-x-auto">
+              {/* Table view (md and up) */}
+              <div className="hidden md:block overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -560,49 +604,57 @@ export default function SessionsPage() {
                           {formatDate(s.completedAt)}
                         </TableCell>
                         <TableCell className="text-right">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="icon" className="size-8">
-                                <MoreHorizontal className="size-4" />
-                                <span className="sr-only">Actions</span>
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem onClick={() => openEdit(s)}>
-                                <Pencil className="size-4 mr-2" />
-                                Edit Session
-                              </DropdownMenuItem>
-                              {allowedTransitions(s.status).includes('IN_PROGRESS') && (
-                                <DropdownMenuItem onClick={() => startSessionAndGoLive(s)}>
-                                  <Radio className="size-4 mr-2" />
-                                  Go Live
-                                </DropdownMenuItem>
-                              )}
-                              {allowedTransitions(s.status).includes('COMPLETED') && (
-                                <DropdownMenuItem onClick={() => handleStatusAction(s.id, 'COMPLETED')}>
-                                  <CheckCircle2 className="size-4 mr-2" />
-                                  Complete Session
-                                </DropdownMenuItem>
-                              )}
-                              {allowedTransitions(s.status).includes('CANCELLED') && (
-                                <>
-                                  <DropdownMenuSeparator />
-                                  <DropdownMenuItem
-                                    onClick={() => handleStatusAction(s.id, 'CANCELLED')}
-                                    className="text-destructive focus:text-destructive"
-                                  >
-                                    <XCircle className="size-4 mr-2" />
-                                    Cancel Session
-                                  </DropdownMenuItem>
-                                </>
-                              )}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
+                          <SessionActions s={s} />
                         </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
                 </Table>
+              </div>
+
+              {/* Mobile card list (below md) — mirrors the table above */}
+              <div className="md:hidden divide-y">
+                {sessions.map((s) => (
+                  <div key={s.id} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-medium truncate">{s.guestName}</p>
+                        {s.guestEmail && (
+                          <p className="text-xs text-muted-foreground truncate">{s.guestEmail}</p>
+                        )}
+                      </div>
+                      <StatusBadge status={s.status} />
+                    </div>
+                    <div className="space-y-1.5 text-sm">
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-xs text-muted-foreground shrink-0">Event</span>
+                        <span className="min-w-0 truncate">{s.event?.name || '—'}</span>
+                      </div>
+                      {s.template && (
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-xs text-muted-foreground shrink-0">Template</span>
+                          <Badge variant="outline" className="w-fit text-[10px] px-1.5 py-0 h-4 bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-900/30 dark:text-teal-400 dark:border-teal-800">
+                            <LayoutTemplate className="size-3 mr-0.5" />
+                            {s.template.name}
+                          </Badge>
+                        </div>
+                      )}
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-xs text-muted-foreground shrink-0">Started</span>
+                        <span className="min-w-0 truncate">{formatDate(s.startedAt)}</span>
+                      </div>
+                      {s.completedAt && (
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-xs text-muted-foreground shrink-0">Completed</span>
+                          <span className="min-w-0 truncate">{formatDate(s.completedAt)}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex justify-end pt-1">
+                      <SessionActions s={s} />
+                    </div>
+                  </div>
+                ))}
               </div>
 
               {/* Pagination */}

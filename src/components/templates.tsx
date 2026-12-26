@@ -1189,7 +1189,7 @@ export default function TemplatesPage() {
                       </Badge>
                     )}
                   </div>
-                  <div className="flex items-center justify-between pt-2 border-t">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
                     <span className="text-xs text-muted-foreground">
                       {format(new Date(template.createdAt), 'MMM d, yyyy')}
                     </span>
@@ -1371,11 +1371,11 @@ export default function TemplatesPage() {
                     </Badge>
                   )}
                 </div>
-                <div className="flex items-center justify-between pt-2 border-t">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
                   <span className="text-xs text-muted-foreground">
                     {format(new Date(template.createdAt), 'MMM d, yyyy')}
                   </span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     <Button
                       size="sm"
                       className="gap-1 h-7 text-xs bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
@@ -1937,7 +1937,7 @@ export default function TemplatesPage() {
 
                   {/* Toggle Options */}
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between rounded-lg border p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4">
                       <div className="flex items-center gap-3">
                         <div className="rounded-full bg-emerald-100 dark:bg-emerald-900/30 p-2">
                           <Camera className="size-4 text-emerald-600 dark:text-emerald-400" />
@@ -1953,7 +1953,7 @@ export default function TemplatesPage() {
                       />
                     </div>
 
-                    <div className="flex items-center justify-between rounded-lg border p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4">
                       <div className="flex items-center gap-3">
                         <div className="rounded-full bg-emerald-100 dark:bg-emerald-900/30 p-2">
                           <Printer className="size-4 text-emerald-600 dark:text-emerald-400" />
@@ -1969,7 +1969,7 @@ export default function TemplatesPage() {
                       />
                     </div>
 
-                    <div className="flex items-center justify-between rounded-lg border p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4">
                       <div className="flex items-center gap-3">
                         <div className="rounded-full bg-emerald-100 dark:bg-emerald-900/30 p-2">
                           <Mail className="size-4 text-emerald-600 dark:text-emerald-400" />
@@ -1985,7 +1985,7 @@ export default function TemplatesPage() {
                       />
                     </div>
 
-                    <div className="flex items-center justify-between rounded-lg border p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4">
                       <div className="flex items-center gap-3">
                         <div className="rounded-full bg-emerald-100 dark:bg-emerald-900/30 p-2">
                           <QrCode className="size-4 text-emerald-600 dark:text-emerald-400" />
@@ -2018,7 +2018,7 @@ export default function TemplatesPage() {
                   </Button>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 <Button variant="outline" onClick={closeDialog}>
                   Cancel
                 </Button>

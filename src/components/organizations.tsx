@@ -94,6 +94,41 @@ const defaultFormData: OrgFormData = {
 }
 
 // --- Component ---
+// Per-row actions (shared by the desktop table and the mobile card list)
+function OrgRowActions({
+  org,
+  onEdit,
+  onDeleteClick,
+}: {
+  org: Organization
+  onEdit: (org: Organization) => void
+  onDeleteClick: (org: Organization) => void
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className="size-8">
+          <MoreHorizontal className="size-4" />
+          <span className="sr-only">Actions</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onClick={() => onEdit(org)}>
+          <Pencil className="size-4 mr-2" />
+          Edit
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => onDeleteClick(org)}
+          className="text-destructive focus:text-destructive"
+        >
+          <Trash2 className="size-4 mr-2" />
+          Delete
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 export default function OrganizationsPage() {
   const queryClient = useQueryClient()
   const { data: session } = useSession()
@@ -363,8 +398,8 @@ export default function OrganizationsPage() {
         />
       </div>
 
-      {/* Table */}
-      <div className="rounded-md border">
+      {/* Table (md and up) — mobile card list below */}
+      <div className="rounded-md border hidden md:block">
         <Table>
           <TableHeader>
             <TableRow>
@@ -448,27 +483,7 @@ export default function OrganizationsPage() {
                   </TableCell>
                   {canManageOrgs && (
                     <TableCell className="text-right">
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="icon" className="size-8">
-                            <MoreHorizontal className="size-4" />
-                            <span className="sr-only">Actions</span>
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={() => handleEdit(org)}>
-                            <Pencil className="size-4 mr-2" />
-                            Edit
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => handleDeleteClick(org)}
-                            className="text-destructive focus:text-destructive"
-                          >
-                            <Trash2 className="size-4 mr-2" />
-                            Delete
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
+                      <OrgRowActions org={org} onEdit={handleEdit} onDeleteClick={handleDeleteClick} />
                     </TableCell>
                   )}
                 </TableRow>
@@ -476,6 +491,66 @@ export default function OrganizationsPage() {
             )}
           </TableBody>
         </Table>
+      </div>
+
+      {/* Mobile card list (below md) — mirrors the table above */}
+      <div className="md:hidden rounded-md border divide-y">
+        {isLoading ? (
+          <div className="p-4 space-y-3">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} className="h-16 w-full" />
+            ))}
+          </div>
+        ) : isError ? (
+          <div className="p-6 flex flex-col items-center gap-3">
+            <p className="text-sm text-destructive">Failed to load organizations.</p>
+            <Button variant="outline" size="sm" onClick={() => refetch()}>
+              Retry
+            </Button>
+          </div>
+        ) : organizations.length === 0 ? (
+          <div className="p-8 flex flex-col items-center gap-2 text-center">
+            <Building2 className="size-8 text-emerald-400/60" />
+            <span className="text-muted-foreground">{debouncedSearch ? 'No organizations found matching your search.' : 'No organizations yet. Create one to get started!'}</span>
+          </div>
+        ) : (
+          organizations.map((org) => (
+            <div key={org.id} className="p-4 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-emerald-100 dark:bg-emerald-900/30">
+                    <Building2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-medium truncate">{org.name}</p>
+                    {org.description && (
+                      <p className="text-xs text-muted-foreground line-clamp-1">{org.description}</p>
+                    )}
+                  </div>
+                </div>
+                <Badge variant={org.active ? 'default' : 'secondary'}>
+                  {org.active ? 'Active' : 'Inactive'}
+                </Badge>
+              </div>
+              <div className="space-y-1 text-sm text-muted-foreground">
+                <div className="flex items-baseline gap-2">
+                  <span className="text-xs shrink-0">Email</span>
+                  <span className="min-w-0 truncate">{org.email || '—'}</span>
+                </div>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-xs shrink-0">Phone</span>
+                  <span className="min-w-0 truncate">{org.phone || '—'}</span>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-medium">
+                  {org._count.events} event{org._count.events !== 1 ? 's' : ''}
+                </span>
+                {canManageOrgs && <OrgRowActions org={org} onEdit={handleEdit} onDeleteClick={handleDeleteClick} />}
+              </div>
+            </div>
+          ))
+        )}
       </div>
 
       {/* Pagination */}
@@ -517,7 +592,7 @@ export default function OrganizationsPage() {
       {/* Create Dialog - SUPER_ADMIN only */}
       {canManageOrgs && (
         <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-          <DialogContent className="sm:max-w-lg">
+          <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Create Organization</DialogTitle>
               <DialogDescription>Add a new organization to the system.</DialogDescription>
@@ -592,7 +667,7 @@ export default function OrganizationsPage() {
       {/* Edit Dialog - SUPER_ADMIN only */}
       {canManageOrgs && (
         <Dialog open={editOpen} onOpenChange={setEditOpen}>
-          <DialogContent className="sm:max-w-lg">
+          <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Edit Organization</DialogTitle>
               <DialogDescription>Update organization details.</DialogDescription>

@@ -21,6 +21,14 @@ import {
 } from '@/components/ui/sidebar'
 import { Separator } from '@/components/ui/separator'
 import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from '@/components/ui/sheet'
+import {
   LayoutDashboard,
   Building2,
   Calendar,
@@ -30,6 +38,7 @@ import {
   Palette,
   Monitor,
   ScrollText,
+  Menu,
   Moon,
   Sun,
   UserCog,
@@ -70,6 +79,19 @@ import SettingsPage from '@/components/settings-page'
 import PhotoShareView from '@/components/photo-share-view'
 
 type NavItem = { page: Page; label: string; icon: React.ComponentType<{ className?: string }> }
+
+// Shared sidebar theme variables — used by the desktop sidebar, the mobile
+// drawer and the provider so nav item hover/active styles resolve everywhere.
+const sidebarStyleVars = {
+  '--sidebar': 'transparent',
+  '--sidebar-foreground': 'rgba(255,255,255,0.92)',
+  '--sidebar-accent': 'rgba(255,255,255,0.08)',
+  '--sidebar-accent-foreground': 'white',
+  '--sidebar-border': 'rgba(255,255,255,0.08)',
+  '--sidebar-primary': 'white',
+  '--sidebar-primary-foreground': '#065f46',
+  '--sidebar-ring': 'rgba(52,211,153,0.5)',
+} as React.CSSProperties
 
 function getNavItems(role?: string): NavItem[] {
   const allItems: (NavItem & { roles: string[] })[] = [
@@ -206,26 +228,32 @@ function UserMenu() {
 }
 
 function AppSidebar() {
+  return (
+    <Sidebar
+      collapsible="icon"
+      className="bg-gradient-to-b from-emerald-700 via-emerald-800 to-emerald-950 dark:from-emerald-900 dark:via-emerald-950 dark:to-black border-r-0"
+      style={sidebarStyleVars}
+    >
+      {/* Shared nav markup — also reused inside the mobile drawer (see MobileSidebarDrawer) */}
+      <SidebarInner />
+      <SidebarRail />
+    </Sidebar>
+  )
+}
+
+/**
+ * Shared sidebar contents (brand header + nav items + theme toggle footer).
+ * Rendered by the desktop <Sidebar> and by the mobile overlay drawer so the
+ * nav definitions are never duplicated.
+ */
+function SidebarInner({ onNavigate }: { onNavigate?: () => void }) {
   const { data: session } = useSession()
   const role = (session?.user as any)?.role as string | undefined
   const { currentPage, setCurrentPage } = useAppStore()
   const navItems = getNavItems(role)
 
   return (
-    <Sidebar
-      collapsible="icon"
-      className="bg-gradient-to-b from-emerald-700 via-emerald-800 to-emerald-950 dark:from-emerald-900 dark:via-emerald-950 dark:to-black border-r-0"
-      style={{
-        '--sidebar': 'transparent',
-        '--sidebar-foreground': 'rgba(255,255,255,0.92)',
-        '--sidebar-accent': 'rgba(255,255,255,0.08)',
-        '--sidebar-accent-foreground': 'white',
-        '--sidebar-border': 'rgba(255,255,255,0.08)',
-        '--sidebar-primary': 'white',
-        '--sidebar-primary-foreground': '#065f46',
-        '--sidebar-ring': 'rgba(52,211,153,0.5)',
-      } as React.CSSProperties}
-    >
+    <>
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
@@ -260,7 +288,10 @@ function AppSidebar() {
                   <SidebarMenuItem key={item.page}>
                     <SidebarMenuButton
                       isActive={isActive}
-                      onClick={() => setCurrentPage(item.page)}
+                      onClick={() => {
+                        setCurrentPage(item.page)
+                        onNavigate?.()
+                      }}
                       tooltip={item.label}
                       className={
                         isActive
@@ -285,8 +316,54 @@ function AppSidebar() {
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
-      <SidebarRail />
-    </Sidebar>
+    </>
+  )
+}
+
+/**
+ * Mobile-only navigation drawer (below md).
+ * Overlay Sheet on the left with the same gradient + nav markup as the desktop
+ * sidebar. Closes on navigation, on backdrop tap and via the header hamburger.
+ * Above md the desktop collapsible sidebar behaves exactly as before.
+ */
+function MobileSidebarDrawer() {
+  const [open, setOpen] = useState(false)
+  const { currentPage } = useAppStore()
+
+  // Close the drawer whenever the active page changes (i.e. on navigation).
+  // Navigation also closes it directly via onNavigate — this covers programmatic
+  // navigations (e.g. "Go Live" jumps) that bypass the nav buttons.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setOpen(false)
+  }, [currentPage])
+
+  return (
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="-ml-1 size-9 md:hidden"
+          aria-label="Open navigation menu"
+        >
+          <Menu className="size-5" />
+        </Button>
+      </SheetTrigger>
+      <SheetContent
+        side="left"
+        className="w-[17rem] sm:max-w-[17rem] p-0 gap-0 border-r-0 bg-gradient-to-b from-emerald-700 via-emerald-800 to-emerald-950 [&>button]:hidden"
+        style={sidebarStyleVars}
+      >
+        <SheetHeader className="sr-only">
+          <SheetTitle>Navigation</SheetTitle>
+          <SheetDescription>Choose a page to open</SheetDescription>
+        </SheetHeader>
+        <div className="flex h-full w-full flex-col">
+          <SidebarInner onNavigate={() => setOpen(false)} />
+        </div>
+      </SheetContent>
+    </Sheet>
   )
 }
 
@@ -318,7 +395,8 @@ function PageContent() {
     <SidebarInset>
       {currentPage !== 'live-display' && (
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-emerald-100/50 bg-white/80 dark:border-emerald-900/30 dark:bg-gray-950/80 backdrop-blur-md px-4">
-        <SidebarTrigger className="-ml-1" />
+        <MobileSidebarDrawer />
+        <SidebarTrigger className="hidden md:inline-flex -ml-1" />
         <Separator orientation="vertical" className="mr-2 data-[orientation=vertical]:h-4" />
         <div className="flex-1">
           <h2 className="text-sm font-semibold text-foreground/80">
@@ -431,18 +509,7 @@ export default function Home() {
   }
 
   return (
-    <SidebarProvider
-      style={{
-        '--sidebar': 'transparent',
-        '--sidebar-foreground': 'rgba(255,255,255,0.92)',
-        '--sidebar-accent': 'rgba(255,255,255,0.08)',
-        '--sidebar-accent-foreground': 'white',
-        '--sidebar-border': 'rgba(255,255,255,0.08)',
-        '--sidebar-primary': 'white',
-        '--sidebar-primary-foreground': '#065f46',
-        '--sidebar-ring': 'rgba(52,211,153,0.5)',
-      } as React.CSSProperties}
-    >
+    <SidebarProvider style={sidebarStyleVars}>
       <AppSidebar />
       <PageContent />
     </SidebarProvider>

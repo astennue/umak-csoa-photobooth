@@ -555,7 +555,7 @@ export default function GalleryPage() {
                 ) : (
                   <>
                     <Select value={formEventId} onValueChange={(val) => { setFormEventId(val); setFormSessionId('') }}>
-                      <SelectTrigger>
+                      <SelectTrigger className="w-full max-w-full">
                         <SelectValue placeholder="Select an event" />
                       </SelectTrigger>
                       <SelectContent>
@@ -572,7 +572,7 @@ export default function GalleryPage() {
               <div className="grid gap-2">
                 <Label htmlFor="upload-session">Session (optional)</Label>
                 <Select value={formSessionId} onValueChange={setFormSessionId} disabled={!formEventId}>
-                  <SelectTrigger>
+                  <SelectTrigger className="w-full max-w-full">
                     <SelectValue placeholder={formEventId ? 'Select a session' : 'Select an event first'} />
                   </SelectTrigger>
                   <SelectContent>
