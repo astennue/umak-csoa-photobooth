@@ -183,6 +183,19 @@ export async function PATCH(
       include: { event: { select: { id: true, name: true } } },
     });
 
+    // When a session completes, cascade-complete its linked ACTIVE queue entry
+    // (keeps the queue state machine in sync so the next guest can be called).
+    if (status === 'COMPLETED') {
+      try {
+        await db.queueEntry.updateMany({
+          where: { sessionId: id, status: 'ACTIVE' },
+          data: { status: 'COMPLETED', completedAt: new Date() },
+        });
+      } catch (queueErr) {
+        console.warn('[sessions] Failed to cascade-complete linked queue entry:', queueErr);
+      }
+    }
+
     return successResponse(session);
   } catch (err: any) {
     return errorResponse(err.message, 500);

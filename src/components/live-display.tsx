@@ -2105,7 +2105,11 @@ export default function LiveDisplay() {
   }, [])
 
   const startGuidedBoomerangRecording = useCallback(() => {
-    if (!selectedTemplate || selectedTemplate.includeGif === false) return
+    // Guided flow ALWAYS records a boomerang — the final screen shows the
+    // boomerang version alongside the static one and emails/downloads it
+    // (user requirement). The includeGif template flag only gates the
+    // legacy free-mode record button, not this guided pipeline.
+    if (!selectedTemplate) return
     setRecordingBoomerang(true)
     recordedChunksRef.current = []
     boomerangDiscardRef.current = false
