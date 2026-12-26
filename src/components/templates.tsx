@@ -30,6 +30,7 @@ import {
   ChevronRight,
   ChevronLeft,
   QrCode,
+  Lock,
 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -82,8 +83,88 @@ interface Placeholder {
   type?: PlaceholderType // 'qr' = digital-copy QR slot; absent = 'photo' (legacy templates)
 }
 
-// Default size for a QR placeholder: ~15% of strip width, centered near the bottom.
-const QR_PLACEHOLDER_SIZE = 15
+// Default size for a QR placeholder: ~20% of canvas WIDTH (pixel-square derived), centered near the bottom.
+// NOTE: 15%×15% *percentages* is NOT a square in pixels on a 1:3 strip — width% and height%
+// must be derived from one pixel size using the canvas real dimensions (see QR_SQUARE_* math).
+const QR_PLACEHOLDER_SIZE = 20
+
+// Fallback strip aspect ratio (width / height) when the canvas pixel size is unknown.
+// Default photo strip is 2in × 6in → 1:3.
+const DEFAULT_STRIP_RATIO = 1 / 3
+
+// Minimum QR slot size in real canvas pixels (keeps the QR scannable / grabbable).
+const MIN_QR_PIXEL_SIZE = 24
+
+/**
+ * QR SQUARE-LOCK MATH
+ * -------------------
+ * A QR code must render as a square in PIXELS. Placeholder x/y/width/height are stored as
+ * percentages of the strip canvas, and the canvas may have any aspect ratio, so:
+ *
+ *   square in pixels  ⇔  widthPct * canvasW === heightPct * canvasH
+ *                     ⇔  heightPct = widthPct * (canvasW / canvasH)
+ *
+ * Example on a 1:3 strip (canvasW=173px, canvasH=520px):
+ *   drag to a 60px square  →  widthPct  = 60 / 173 * 100 ≈ 34.68%
+ *                             heightPct = 60 / 520 * 100 ≈ 11.54%
+ *   34.68% * 173 = 60px === 11.54% * 520 = 60px ✓ (pixel-square, not percentage-square)
+ *
+ * This function takes the user's drag delta (in percentage points) for one corner handle,
+ * converts it to pixels, picks ONE size value, clamps it, and derives BOTH widthPct and
+ * heightPct from that single pixel size so the slot always stays pixel-square.
+ *
+ * The opposite corner acts as the anchor (stays fixed), matching free-form resize behavior.
+ */
+function resizeQrSquare(
+  orig: Placeholder,
+  corner: string,
+  dxPct: number,
+  dyPct: number,
+  canvasW: number,
+  canvasH: number
+): Placeholder {
+  if (canvasW <= 0 || canvasH <= 0) return orig
+
+  // Base size in pixels (width-driven; legacy non-square QR slots snap to square on first resize)
+  const basePx = (orig.width / 100) * canvasW
+
+  // Convert drag delta from percentage points to real pixels per axis
+  const dxPx = (dxPct / 100) * canvasW
+  const dyPx = (dyPct / 100) * canvasH
+
+  // Signed growth along the dragged corner's diagonal: pick the axis the user is pulling
+  // more strongly (max of the two movement magnitudes) as the single size driver.
+  const up = corner.includes('n') ? -dyPx : dyPx
+  const deltaPx = corner.includes('e') ? Math.max(dxPx, up) : Math.max(-dxPx, up)
+
+  // Clamp max size so the slot never leaves the canvas (anchor corner is the opposite one):
+  // - dragging a 'w' corner keeps the right edge fixed → max width = orig.x + orig.width
+  // - dragging an 'e' corner keeps the left edge fixed  → max width = 100 - orig.x
+  // Same logic vertically with 'n'/'s'. The square must satisfy BOTH axis limits.
+  const maxWPx = ((corner.includes('w') ? orig.x + orig.width : 100 - orig.x) / 100) * canvasW
+  const maxHPx = ((corner.includes('n') ? orig.y + orig.height : 100 - orig.y) / 100) * canvasH
+  const maxSizePx = Math.min(maxWPx, maxHPx)
+
+  // One pixel size value → both percentages (pixel-square guaranteed)
+  const sizePx = Math.min(
+    Math.max(basePx + deltaPx, MIN_QR_PIXEL_SIZE),
+    Math.max(MIN_QR_PIXEL_SIZE, maxSizePx)
+  )
+  const widthPct = (sizePx / canvasW) * 100
+  const heightPct = (sizePx / canvasH) * 100
+
+  // Keep the anchor (opposite) corner fixed
+  const newX = corner.includes('w') ? orig.x + orig.width - widthPct : orig.x
+  const newY = corner.includes('n') ? orig.y + orig.height - heightPct : orig.y
+
+  return {
+    ...orig,
+    x: Math.max(0, newX),
+    y: Math.max(0, newY),
+    width: widthPct,
+    height: heightPct,
+  }
+}
 
 /**
  * Normalize a raw (JSON-parsed) placeholder into a type-safe Placeholder.
@@ -227,12 +308,15 @@ function PlaceholderCanvas({
   selectedPlaceholder,
   onSelectPlaceholder,
   onUpdatePlaceholders,
+  onCanvasMetrics,
 }: {
   stripImageUrl: string
   placeholders: Placeholder[]
   selectedPlaceholder: number | null
   onSelectPlaceholder: (index: number | null) => void
   onUpdatePlaceholders: (placeholders: Placeholder[]) => void
+  /** Reports the canvas's real pixel dimensions (used to keep newly added QR slots pixel-square). */
+  onCanvasMetrics?: (metrics: { width: number; height: number }) => void
 }) {
   const canvasRef = useRef<HTMLDivElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
@@ -262,7 +346,7 @@ function PlaceholderCanvas({
   // Calculate container dimensions maintaining the image's original aspect ratio
   // Default: 2 inches × 6 inches (1:3 ratio) for photo strips
   const MAX_CANVAS_HEIGHT = 520
-  const containerStyle = useMemo((): React.CSSProperties => {
+  const canvasSize = useMemo(() => {
     const ratio = naturalSize ? naturalSize.w / naturalSize.h : 1 / 3 // default 2×6 = 1:3
     // Calculate dimensions: start with max height, derive width from aspect ratio
     let h = MAX_CANVAS_HEIGHT
@@ -272,8 +356,22 @@ function PlaceholderCanvas({
       w = Math.floor(wrapperWidth)
       h = Math.round(w / ratio)
     }
-    return { width: `${w}px`, height: `${h}px` }
+    return { w, h }
   }, [naturalSize, wrapperWidth])
+
+  const containerStyle = useMemo((): React.CSSProperties => ({
+    width: `${canvasSize.w}px`,
+    height: `${canvasSize.h}px`,
+  }), [canvasSize])
+
+  // Report real pixel dimensions to the parent (kept in a ref to avoid re-render loops)
+  const onCanvasMetricsRef = useRef(onCanvasMetrics)
+  useEffect(() => {
+    onCanvasMetricsRef.current = onCanvasMetrics
+  }, [onCanvasMetrics])
+  useEffect(() => {
+    onCanvasMetricsRef.current?.({ width: canvasSize.w, height: canvasSize.h })
+  }, [canvasSize])
 
   const getPercentage = useCallback((clientX: number, clientY: number) => {
     if (!canvasRef.current) return { x: 0, y: 0 }
@@ -321,29 +419,39 @@ function PlaceholderCanvas({
           y: Math.max(0, Math.min(100 - origPlaceholder.height, origPlaceholder.y + dy)),
         }
       } else if (type === 'resize' && corner) {
-        let newX = origPlaceholder.x
-        let newY = origPlaceholder.y
-        let newW = origPlaceholder.width
-        let newH = origPlaceholder.height
+        if (origPlaceholder.type === 'qr') {
+          // QR slots are locked to a square in PIXELS (aspect-ratio constraint).
+          // Drag still controls the size — but both width% and height% are derived from
+          // one pixel size using the canvas's real dimensions, so it can never skew.
+          const rect = canvasRef.current?.getBoundingClientRect()
+          const cw = rect?.width ?? 0
+          const ch = rect?.height ?? 0
+          updated[index] = resizeQrSquare(origPlaceholder, corner, dx, dy, cw, ch)
+        } else {
+          let newX = origPlaceholder.x
+          let newY = origPlaceholder.y
+          let newW = origPlaceholder.width
+          let newH = origPlaceholder.height
 
-        if (corner.includes('e')) {
-          newW = Math.max(5, Math.min(100 - origPlaceholder.x, origPlaceholder.width + dx))
-        }
-        if (corner.includes('w')) {
-          newX = Math.max(0, origPlaceholder.x + dx)
-          newW = Math.max(5, origPlaceholder.width - dx)
-          if (newX + newW > 100) newW = 100 - newX
-        }
-        if (corner.includes('s')) {
-          newH = Math.max(5, Math.min(100 - origPlaceholder.y, origPlaceholder.height + dy))
-        }
-        if (corner.includes('n')) {
-          newY = Math.max(0, origPlaceholder.y + dy)
-          newH = Math.max(5, origPlaceholder.height - dy)
-          if (newY + newH > 100) newH = 100 - newY
-        }
+          if (corner.includes('e')) {
+            newW = Math.max(5, Math.min(100 - origPlaceholder.x, origPlaceholder.width + dx))
+          }
+          if (corner.includes('w')) {
+            newX = Math.max(0, origPlaceholder.x + dx)
+            newW = Math.max(5, origPlaceholder.width - dx)
+            if (newX + newW > 100) newW = 100 - newX
+          }
+          if (corner.includes('s')) {
+            newH = Math.max(5, Math.min(100 - origPlaceholder.y, origPlaceholder.height + dy))
+          }
+          if (corner.includes('n')) {
+            newY = Math.max(0, origPlaceholder.y + dy)
+            newH = Math.max(5, origPlaceholder.height - dy)
+            if (newY + newH > 100) newH = 100 - newY
+          }
 
-        updated[index] = { ...origPlaceholder, x: newX, y: newY, width: newW, height: newH }
+          updated[index] = { ...origPlaceholder, x: newX, y: newY, width: newW, height: newH }
+        }
       }
 
       onUpdatePlaceholders(updated)
@@ -406,29 +514,37 @@ function PlaceholderCanvas({
           y: Math.max(0, Math.min(100 - origPlaceholder.height, origPlaceholder.y + dy)),
         }
       } else if (type === 'resize' && corner) {
-        let newX = origPlaceholder.x
-        let newY = origPlaceholder.y
-        let newW = origPlaceholder.width
-        let newH = origPlaceholder.height
+        if (origPlaceholder.type === 'qr') {
+          // Touch resize — same pixel-square lock as mouse resize (see resizeQrSquare).
+          const rect = canvasRef.current?.getBoundingClientRect()
+          const cw = rect?.width ?? 0
+          const ch = rect?.height ?? 0
+          updated[index] = resizeQrSquare(origPlaceholder, corner, dx, dy, cw, ch)
+        } else {
+          let newX = origPlaceholder.x
+          let newY = origPlaceholder.y
+          let newW = origPlaceholder.width
+          let newH = origPlaceholder.height
 
-        if (corner.includes('e')) {
-          newW = Math.max(5, Math.min(100 - origPlaceholder.x, origPlaceholder.width + dx))
-        }
-        if (corner.includes('w')) {
-          newX = Math.max(0, origPlaceholder.x + dx)
-          newW = Math.max(5, origPlaceholder.width - dx)
-          if (newX + newW > 100) newW = 100 - newX
-        }
-        if (corner.includes('s')) {
-          newH = Math.max(5, Math.min(100 - origPlaceholder.y, origPlaceholder.height + dy))
-        }
-        if (corner.includes('n')) {
-          newY = Math.max(0, origPlaceholder.y + dy)
-          newH = Math.max(5, origPlaceholder.height - dy)
-          if (newY + newH > 100) newH = 100 - newY
-        }
+          if (corner.includes('e')) {
+            newW = Math.max(5, Math.min(100 - origPlaceholder.x, origPlaceholder.width + dx))
+          }
+          if (corner.includes('w')) {
+            newX = Math.max(0, origPlaceholder.x + dx)
+            newW = Math.max(5, origPlaceholder.width - dx)
+            if (newX + newW > 100) newW = 100 - newX
+          }
+          if (corner.includes('s')) {
+            newH = Math.max(5, Math.min(100 - origPlaceholder.y, origPlaceholder.height + dy))
+          }
+          if (corner.includes('n')) {
+            newY = Math.max(0, origPlaceholder.y + dy)
+            newH = Math.max(5, origPlaceholder.height - dy)
+            if (newY + newH > 100) newH = 100 - newY
+          }
 
-        updated[index] = { ...origPlaceholder, x: newX, y: newY, width: newW, height: newH }
+          updated[index] = { ...origPlaceholder, x: newX, y: newY, width: newW, height: newH }
+        }
       }
 
       onUpdatePlaceholders(updated)
@@ -496,54 +612,107 @@ function PlaceholderCanvas({
             }}
             onMouseDown={(e) => handleMouseDown(e, i, 'move')}
             onTouchStart={(e) => handleTouchStart(e, i, 'move')}
+            title={isQr ? 'QR slots are locked to a square' : undefined}
           >
-            {/* Placeholder body */}
-            <div
-              className={`w-full h-full border-2 border-dashed rounded-md flex items-center justify-center cursor-move select-none gap-1 px-1 ${
-                isQr
-                  ? 'border-purple-500/70 bg-purple-500/10'
-                  : 'border-emerald-500/70 bg-emerald-500/10'
-              }`}
-              style={{ borderRadius: `${p.borderRadius}px` }}
-            >
-              {isQr ? (
-                <>
-                  <QrCode className="size-4 text-purple-600 dark:text-purple-400 shrink-0" />
-                  <span className="text-purple-600 dark:text-purple-400 font-semibold text-[10px] leading-tight text-center">
-                    QR — digital copy link
-                  </span>
-                </>
-              ) : (
+            {isQr ? (
+              /* QR slot body — the inner QR preview is FORCED square in pixels, even if a
+                 legacy template stored a non-square slot. The square side is the smaller
+                 of the slot's pixel width/height, centered inside the slot. */
+              (() => {
+                const slotWpx = (p.width / 100) * canvasSize.w
+                const slotHpx = (p.height / 100) * canvasSize.h
+                const side = Math.max(0, Math.min(slotWpx, slotHpx))
+                return (
+                  <div className="absolute inset-0 flex items-center justify-center cursor-move select-none">
+                    <div
+                      className="border-2 border-dashed border-purple-500/70 bg-purple-500/10 flex items-center justify-center gap-1 overflow-hidden"
+                      style={{
+                        width: `${side}px`,
+                        height: `${side}px`,
+                        borderRadius: `${Math.min(p.borderRadius, side / 2)}px`,
+                      }}
+                    >
+                      <QrCode className="size-4 text-purple-600 dark:text-purple-400 shrink-0" />
+                      <span className="text-purple-600 dark:text-purple-400 font-semibold text-[10px] leading-tight text-center">
+                        QR — digital copy link
+                      </span>
+                    </div>
+                  </div>
+                )
+              })()
+            ) : (
+              /* Photo placeholder body — free-form, no aspect constraint */
+              <div
+                className="w-full h-full border-2 border-dashed border-emerald-500/70 bg-emerald-500/10 rounded-md flex items-center justify-center cursor-move select-none"
+                style={{ borderRadius: `${p.borderRadius}px` }}
+              >
                 <span className="text-emerald-600 dark:text-emerald-400 font-bold text-lg drop-shadow-sm">
                   {i + 1}
                 </span>
-              )}
-            </div>
+              </div>
+            )}
 
-            {/* Resize handles - only show when selected */}
+            {/* Square-lock indicator for QR slots */}
+            {isQr && (
+              <div
+                className="absolute -top-2 left-1/2 -translate-x-1/2 z-20 bg-purple-600 text-white rounded-full p-0.5 shadow-sm pointer-events-none"
+                title="QR slots are locked to a square"
+                aria-label="QR slots are locked to a square"
+              >
+                <Lock className="size-2.5" />
+              </div>
+            )}
+
+            {/* Resize handles - only show when selected.
+                QR handles are visually distinct (amber + white ring) — they resize
+                with a locked 1:1 pixel aspect ratio (see resizeQrSquare). */}
             {selectedPlaceholder === i && (
               <>
                 {/* NW */}
                 <div
-                  className={`absolute -top-1 -left-1 w-3 h-3 rounded-full cursor-nw-resize z-10 ${isQr ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                  className={`absolute -top-1 -left-1 w-3 h-3 rounded-full cursor-nw-resize z-10 ${
+                    isQr
+                      ? 'bg-amber-500 ring-1 ring-white shadow-sm'
+                      : 'bg-emerald-500'
+                  }`}
+                  title={isQr ? 'Resize QR — locked to a square' : undefined}
+                  aria-label={isQr ? 'Resize QR corner (square locked)' : 'Resize corner'}
                   onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'nw')}
                   onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'nw')}
                 />
                 {/* NE */}
                 <div
-                  className={`absolute -top-1 -right-1 w-3 h-3 rounded-full cursor-ne-resize z-10 ${isQr ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                  className={`absolute -top-1 -right-1 w-3 h-3 rounded-full cursor-ne-resize z-10 ${
+                    isQr
+                      ? 'bg-amber-500 ring-1 ring-white shadow-sm'
+                      : 'bg-emerald-500'
+                  }`}
+                  title={isQr ? 'Resize QR — locked to a square' : undefined}
+                  aria-label={isQr ? 'Resize QR corner (square locked)' : 'Resize corner'}
                   onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'ne')}
                   onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'ne')}
                 />
                 {/* SW */}
                 <div
-                  className={`absolute -bottom-1 -left-1 w-3 h-3 rounded-full cursor-sw-resize z-10 ${isQr ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                  className={`absolute -bottom-1 -left-1 w-3 h-3 rounded-full cursor-sw-resize z-10 ${
+                    isQr
+                      ? 'bg-amber-500 ring-1 ring-white shadow-sm'
+                      : 'bg-emerald-500'
+                  }`}
+                  title={isQr ? 'Resize QR — locked to a square' : undefined}
+                  aria-label={isQr ? 'Resize QR corner (square locked)' : 'Resize corner'}
                   onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'sw')}
                   onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'sw')}
                 />
                 {/* SE */}
                 <div
-                  className={`absolute -bottom-1 -right-1 w-3 h-3 rounded-full cursor-se-resize z-10 ${isQr ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                  className={`absolute -bottom-1 -right-1 w-3 h-3 rounded-full cursor-se-resize z-10 ${
+                    isQr
+                      ? 'bg-amber-500 ring-1 ring-white shadow-sm'
+                      : 'bg-emerald-500'
+                  }`}
+                  title={isQr ? 'Resize QR — locked to a square' : undefined}
+                  aria-label={isQr ? 'Resize QR corner (square locked)' : 'Resize corner'}
                   onMouseDown={(e) => handleMouseDown(e, i, 'resize', 'se')}
                   onTouchStart={(e) => handleTouchStart(e, i, 'resize', 'se')}
                 />
@@ -968,12 +1137,22 @@ export default function TemplatesPage() {
   }
 
   function handleAddQrPlaceholder() {
-    const size = QR_PLACEHOLDER_SIZE // ~15% width, centered near the bottom
+    // PIXEL-SQUARE from the start: a QR code must be square in PIXELS, and percentages
+    // are relative to the strip canvas, so a square means:
+    //   widthPct * canvasW === heightPct * canvasH
+    //   ⇒ heightPct = widthPct * (canvasW / canvasH)
+    // Example: 1:3 strip (canvasW=173px, canvasH=520px), 20% width
+    //   ⇒ heightPct = 20 * (173 / 520) ≈ 6.65%  →  20%×173 = 34.6px === 6.65%×520 = 34.6px ✓
+    // (Note: 15%×15% *percentages* on a 1:3 strip is 3× taller than wide — NOT square.)
+    const cw = canvasMetricsRef.current.width
+    const ch = canvasMetricsRef.current.height
+    const widthPct = QR_PLACEHOLDER_SIZE
+    const heightPct = ch > 0 ? (widthPct * cw) / ch : widthPct * DEFAULT_STRIP_RATIO
     const newPh: Placeholder = {
-      x: (100 - size) / 2,
-      y: 100 - size - 5,
-      width: size,
-      height: size,
+      x: (100 - widthPct) / 2, // centered horizontally
+      y: Math.max(0, 100 - heightPct - 5), // near the bottom
+      width: widthPct,
+      height: heightPct,
       borderRadius: 4,
       type: 'qr',
     }
@@ -1037,6 +1216,14 @@ export default function TemplatesPage() {
   }
 
   const isPending = createMutation.isPending || updateMutation.isPending
+
+  // Real pixel dimensions of the editor canvas (reported by PlaceholderCanvas).
+  // Used to derive pixel-square percentage pairs when adding a QR placeholder.
+  // Defaults to the standard 2in × 6in (1:3) strip canvas.
+  const canvasMetricsRef = useRef<{ width: number; height: number }>({ width: 200, height: 600 })
+  const handleCanvasMetrics = useCallback((metrics: { width: number; height: number }) => {
+    canvasMetricsRef.current = metrics
+  }, [])
 
   // QR placeholder count for the wizard hint (renderer uses only the first QR)
   const qrPlaceholderCount = form.placeholders.filter((p) => p.type === 'qr').length
@@ -1749,6 +1936,7 @@ export default function TemplatesPage() {
                     <QrCode className="size-4 text-purple-600 dark:text-purple-400 shrink-0 mt-0.5" />
                     <p className="text-xs text-muted-foreground">
                       Guests scan the QR to open the digital copy of their photostrip. The link expires after the admin-set duration (see Settings).
+                      QR slots are locked to a square aspect ratio (1:1) so the QR code renders without distortion or padding.
                     </p>
                   </div>
 
@@ -1765,6 +1953,7 @@ export default function TemplatesPage() {
                       selectedPlaceholder={selectedPlaceholder}
                       onSelectPlaceholder={setSelectedPlaceholder}
                       onUpdatePlaceholders={(newPlaceholders) => setForm((f) => ({ ...f, placeholders: newPlaceholders }))}
+                      onCanvasMetrics={handleCanvasMetrics}
                     />
                   </div>
 
@@ -1828,17 +2017,33 @@ export default function TemplatesPage() {
                             onChange={(e) => {
                               const val = parseFloat(e.target.value) || 5
                               const updated = [...form.placeholders]
-                              updated[selectedPlaceholder] = { ...updated[selectedPlaceholder], width: Math.max(5, Math.min(100, val)) }
+                              const ph = updated[selectedPlaceholder]
+                              if (ph.type === 'qr') {
+                                // Square lock: changing the width must derive the height from
+                                // the canvas ratio (widthPct * canvasW === heightPct * canvasH).
+                                const cw = canvasMetricsRef.current.width
+                                const ch = canvasMetricsRef.current.height
+                                const widthPct = Math.max(5, Math.min(100, val))
+                                const heightPct = ch > 0 ? (widthPct * cw) / ch : widthPct * DEFAULT_STRIP_RATIO
+                                updated[selectedPlaceholder] = { ...ph, width: widthPct, height: heightPct }
+                              } else {
+                                updated[selectedPlaceholder] = { ...ph, width: Math.max(5, Math.min(100, val)) }
+                              }
                               setForm((f) => ({ ...f, placeholders: updated }))
                             }}
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label className="text-xs text-muted-foreground">Height (%)</Label>
+                          <Label className="text-xs text-muted-foreground">
+                            Height (%){form.placeholders[selectedPlaceholder].type === 'qr' ? ' — locked 1:1' : ''}
+                          </Label>
                           <Input
                             type="number"
                             min={5}
                             max={100}
+                            disabled={form.placeholders[selectedPlaceholder].type === 'qr'}
+                            aria-disabled={form.placeholders[selectedPlaceholder].type === 'qr'}
+                            title={form.placeholders[selectedPlaceholder].type === 'qr' ? 'QR slots are locked to a square — height is derived from the width' : undefined}
                             value={Math.round(form.placeholders[selectedPlaceholder].height)}
                             onChange={(e) => {
                               const val = parseFloat(e.target.value) || 5
@@ -1847,6 +2052,12 @@ export default function TemplatesPage() {
                               setForm((f) => ({ ...f, placeholders: updated }))
                             }}
                           />
+                          {form.placeholders[selectedPlaceholder].type === 'qr' && (
+                            <p className="text-[10px] text-muted-foreground flex items-center gap-1">
+                              <Lock className="size-2.5 shrink-0" />
+                              QR slots are locked to a square — height follows the width.
+                            </p>
+                          )}
                         </div>
                         <div className="col-span-2 space-y-1">
                           <Label className="text-xs text-muted-foreground">Border Radius (px)</Label>
