@@ -320,6 +320,36 @@ export default function VirtualBackground({ onCapture }: VirtualBackgroundProps)
 
         // === SYNCHRONOUS STRATEGIES (tried first — no await, no WebGL recycling risk) ===
 
+        // Strategy 0: Official MediaPipe API — MPMask.getAsUint8Array()
+        // This is the documented readback method for tasks-vision 0.10.x and works
+        // with both GPU (WebGL→CPU transfer) and CPU delegates. The raw mask is
+        // resized (nearest-neighbor) to the full frame size as it is written.
+        if (!drawSucceeded && typeof categoryMask?.getAsUint8Array === 'function') {
+          try {
+            const raw = categoryMask.getAsUint8Array()
+            const mw = categoryMask.width || width
+            const mh = categoryMask.height || height
+            if (raw instanceof Uint8Array && raw.length >= mw * mh && mw > 0 && mh > 0) {
+              const imgData = maskCtx.createImageData(width, height)
+              const out = imgData.data
+              for (let y = 0; y < height; y++) {
+                const sy = Math.min(mh - 1, Math.floor((y * mh) / height))
+                for (let x = 0; x < width; x++) {
+                  const sx = Math.min(mw - 1, Math.floor((x * mw) / width))
+                  const v = raw[sy * mw + sx]
+                  const i = (y * width + x) * 4
+                  out[i] = v
+                  out[i + 1] = v
+                  out[i + 2] = v
+                  out[i + 3] = 255
+                }
+              }
+              maskCtx.putImageData(imgData, 0, 0)
+              drawSucceeded = true
+            }
+          } catch { /* fallthrough */ }
+        }
+
         // Strategy 1: Synchronous drawImage from categoryMask directly (MPImage is a valid ImageBitmapSource)
         if (!drawSucceeded) {
           try {
