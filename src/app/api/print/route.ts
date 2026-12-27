@@ -1,12 +1,9 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
-import { successResponse, errorResponse } from '@/lib/api-utils';
-import { getAuthContext } from '@/lib/auth';
+import { successResponse, errorResponse, paginateRequest, getSearchParams } from '@/lib/api-utils';
+import { getAuthContext, getOrgScope } from '@/lib/auth';
 import { randomUUID } from 'crypto';
 
-/**
- * Convert a base64 dataUrl to a Buffer and extract metadata.
- */
 function parseDataUrl(dataUrl: string): { buffer: Buffer; mimeType: string; extension: string } {
   const matches = dataUrl.match(/^data:(image\/[a-zA-Z+.-]+);base64,(.+)$/);
   if (!matches) {
@@ -31,6 +28,66 @@ function parseDataUrl(dataUrl: string): { buffer: Buffer; mimeType: string; exte
 }
 
 const VALID_MEDIA_SIZES = ['2x6', '4x6-single', '4x6-double', 'a6'] as const;
+
+/**
+ * GET /api/print — list print jobs with status/event filters.
+ *
+ * PrintJob rows already exist (created by POST /api/print when a guest prints),
+ * but until now there was NO list endpoint and no UI — jobs looked like they
+ * "suddenly disappeared" because nothing ever displayed them. This endpoint
+ * powers the Print Jobs panel; it NEVER deletes or hides jobs — every row
+ * (PENDING / PRINTING / DONE / FAILED) is returned with its status.
+ */
+export async function GET(request: NextRequest) {
+  try {
+    const ctx = await getAuthContext();
+    if (!ctx.userId) {
+      return errorResponse('Unauthorized', 401);
+    }
+
+    const { page, limit, skip } = paginateRequest(request);
+    const searchParams = getSearchParams(request);
+    const eventId = searchParams.get('eventId') || '';
+    const status = searchParams.get('status') || '';
+
+    const where: any = {};
+    if (eventId) where.eventId = eventId;
+    if (status) where.status = status.toUpperCase();
+
+    // RBAC: ORG_ADMIN and FACILITATOR only see print jobs for their org's events
+    const orgScope = getOrgScope(ctx);
+    if (orgScope) {
+      where.event = { organizationId: orgScope };
+    }
+
+    const [items, total, statusCounts] = await Promise.all([
+      db.printJob.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          event: { select: { id: true, name: true } },
+        },
+      }),
+      db.printJob.count({ where }),
+      db.printJob.groupBy({
+        by: ['status'],
+        _count: { _all: true },
+        where: orgScope || eventId ? where : {},
+      }),
+    ]);
+
+    return successResponse(items, 200, {
+      total,
+      page,
+      limit,
+      statusCounts: statusCounts.map((s) => ({ status: s.status, count: s._count._all })),
+    });
+  } catch (err: any) {
+    return errorResponse(err.message, 500);
+  }
+}
 
 export async function POST(request: NextRequest) {
   try {

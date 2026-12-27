@@ -36,6 +36,7 @@ import {
   ListOrdered,
   ImageIcon,
   Palette,
+  Printer,
   Monitor,
   ScrollText,
   Menu,
@@ -71,6 +72,7 @@ import GalleryPage from '@/components/gallery'
 import TemplatesPage from '@/components/templates'
 import DevicesPage from '@/components/devices'
 import AuditLogPage from '@/components/audit-log'
+import PrintJobsPage from '@/components/print-jobs'
 import UsersPage from '@/components/users'
 import LoginPage from '@/components/login-page'
 import LiveDisplayPage from '@/components/live-display'
@@ -104,6 +106,7 @@ function getNavItems(role?: string): NavItem[] {
     { page: 'queue', label: 'Queue', icon: ListOrdered, roles: ['SUPER_ADMIN', 'ORG_ADMIN', 'FACILITATOR'] },
     { page: 'gallery', label: 'Gallery', icon: ImageIcon, roles: ['SUPER_ADMIN', 'ORG_ADMIN', 'FACILITATOR'] },
     { page: 'templates', label: 'Templates', icon: Palette, roles: ['SUPER_ADMIN', 'ORG_ADMIN', 'FACILITATOR'] },
+    { page: 'print-jobs', label: 'Print Jobs', icon: Printer, roles: ['SUPER_ADMIN', 'ORG_ADMIN', 'FACILITATOR'] },
     { page: 'devices', label: 'Devices', icon: Monitor, roles: ['SUPER_ADMIN', 'ORG_ADMIN'] },
     { page: 'audit', label: 'Audit Log', icon: ScrollText, roles: ['SUPER_ADMIN'] },
     { page: 'users', label: 'Users', icon: UserCog, roles: ['SUPER_ADMIN', 'ORG_ADMIN'] },
@@ -383,6 +386,7 @@ function PageContent() {
     queue: QueuePage,
     gallery: GalleryPage,
     templates: TemplatesPage,
+    'print-jobs': PrintJobsPage,
     devices: DevicesPage,
     audit: AuditLogPage,
     users: UsersPage,
