@@ -84,6 +84,7 @@ import {
   type PrintOptions,
   type PrintMediaSize,
 } from '@/lib/boomerang'
+import { renderBoomerangStripVideo } from '@/lib/boomerang-strip'
 import {
   Select,
   SelectContent,
@@ -228,8 +229,20 @@ const DEFAULT_VIDEO_HEIGHT = 720
  * Plays forward, then reversed, forever (true "boomerang" motion) via
  * createPingPongPlayer. Degrades to a plain forward loop when the reversed
  * clip is missing (best-effort generation can fail on slow devices).
+ *
+ * `onRegister` hands the slot's two <video> elements to the parent so the
+ * FINAL-stage sync controller can start/reset ALL slots simultaneously
+ * ("sabay-sabay" playback).
  */
-function FrameBoomerangVideo({ src, reversedSrc }: { src: string; reversedSrc?: string | null }) {
+function FrameBoomerangVideo({
+  src,
+  reversedSrc,
+  onRegister,
+}: {
+  src: string
+  reversedSrc?: string | null
+  onRegister?: (a: HTMLVideoElement, b: HTMLVideoElement | null) => void
+}) {
   const aRef = useRef<HTMLVideoElement>(null)
   const bRef = useRef<HTMLVideoElement>(null)
 
@@ -240,6 +253,13 @@ function FrameBoomerangVideo({ src, reversedSrc }: { src: string; reversedSrc?: 
     const destroy = createPingPongPlayer(a, b)
     return destroy
   }, [src, reversedSrc])
+
+  // Register the video elements with the parent's sync controller
+  useEffect(() => {
+    const a = aRef.current
+    if (!a) return
+    onRegister?.(a, reversedSrc ? bRef.current : null)
+  }, [src, reversedSrc, onRegister])
 
   return (
     <>
@@ -342,6 +362,26 @@ export default function LiveDisplay() {
   const [stripBox, setStripBox] = useState<{ w: number; h: number } | null>(null)
   const [boomerangUploading, setBoomerangUploading] = useState(false)
   const [boomerangShareUrl, setBoomerangShareUrl] = useState<string | null>(null)
+
+  // ── Composited TEMPLATE boomerang (the strip design with every slot's
+  //    ping-pong clip inside it + the QR). This is what gets downloaded,
+  //    uploaded to the QR scan page, and attached to emails — so guests
+  //    always receive "the one in the template". Falls back to the raw
+  //    whole-session clip when rendering fails. ──
+  const [boomerangStripBlob, setBoomerangStripBlob] = useState<Blob | null>(null)
+  const [boomerangStripUrl, setBoomerangStripUrl] = useState<string | null>(null)
+  const [boomerangStripState, setBoomerangStripState] = useState<'idle' | 'building' | 'ready' | 'failed'>('idle')
+  const boomerangStripStateRef = useRef<'idle' | 'building' | 'ready' | 'failed'>('idle')
+  const boomerangStripPromiseRef = useRef<Promise<Blob | null> | null>(null)
+
+  /** Update the strip state in both the ref (for non-React reads) and React. */
+  const updateStripState = useCallback(
+    (s: 'idle' | 'building' | 'ready' | 'failed') => {
+      boomerangStripStateRef.current = s
+      setBoomerangStripState(s)
+    },
+    []
+  )
 
   // ── Per-frame boomerang clips (guided flow) — slot-indexed ping-pong videos ──
   const [frameBoomerangs, setFrameBoomerangs] = useState<Record<number, { url: string; reversedUrl: string | null }>>({})
@@ -1667,13 +1707,16 @@ export default function LiveDisplay() {
     handlePrint(undefined, opts)
   }, [printMedia, printCopies, selectedTemplate?.id, handlePrint])
 
-  // ── Download boomerang (forward clip, full quality) ──
+  // ── Download boomerang — prefers the composited TEMPLATE version (the
+  //    strip design with every slot's ping-pong clip playing inside it);
+  //    falls back to the raw whole-session clip when rendering failed. ──
   const downloadBoomerang = useCallback(() => {
-    if (!boomerangBlob) return
-    const ext = boomerangBlob.type.includes('mp4') ? '.mp4' : '.webm'
-    downloadBlob(boomerangBlob, makeBoomerangFilename(ext))
-    toast.success('Boomerang downloaded!')
-  }, [boomerangBlob])
+    const blob = boomerangStripBlob ?? boomerangBlob
+    if (!blob) return
+    const ext = blob.type.includes('mp4') ? '.mp4' : '.webm'
+    downloadBlob(blob, makeBoomerangFilename(new Date(), ext))
+    toast.success(boomerangStripBlob ? 'Template boomerang downloaded!' : 'Boomerang downloaded!')
+  }, [boomerangStripBlob, boomerangBlob])
 
   // ── Handle email ──
   const handleEmail = useCallback(async (email: string, dataUrl?: string) => {
@@ -1809,6 +1852,14 @@ export default function LiveDisplay() {
       setFrameCountdown(null)
       setBoomerangShareUrl(null)
       setBoomerangUploading(false)
+      // Discard the composited template boomerang + revoke its blob URL
+      setBoomerangStripBlob(null)
+      updateStripState('idle')
+      boomerangStripPromiseRef.current = null
+      if (boomerangStripUrl) {
+        URL.revokeObjectURL(boomerangStripUrl)
+        setBoomerangStripUrl(null)
+      }
       // Discard any in-flight boomerang recording + revoke blob URLs
       boomerangDiscardRef.current = true
       if (mediaRecorderRef.current?.state === 'recording') {
@@ -1832,6 +1883,8 @@ export default function LiveDisplay() {
     selectedEventId,
     selectedTemplate?.name,
     boomerangReversedUrl,
+    boomerangStripUrl,
+    updateStripState,
     setActiveSession,
     setSelectedTemplateIdInStore,
     setCurrentPage,
@@ -1855,6 +1908,13 @@ export default function LiveDisplay() {
       URL.revokeObjectURL(boomerangUrl)
       setBoomerangUrl(null)
     }
+    setBoomerangStripBlob(null)
+    updateStripState('idle')
+    boomerangStripPromiseRef.current = null
+    if (boomerangStripUrl) {
+      URL.revokeObjectURL(boomerangStripUrl)
+      setBoomerangStripUrl(null)
+    }
     // Cancel an in-flight boomerang recording so it can't resurrect after retake
     boomerangDiscardRef.current = true
     if (mediaRecorderRef.current?.state === 'recording') {
@@ -1868,7 +1928,7 @@ export default function LiveDisplay() {
     setAutoCapturing(false)
     setAutoCaptureCancelled(false)
     autoCaptureCancelledRef.current = false
-  }, [boomerangUrl, boomerangReversedUrl])
+  }, [boomerangUrl, boomerangReversedUrl, boomerangStripUrl, updateStripState])
 
   // ── Select template ──
   const selectTemplate = useCallback((template: TemplateData | null) => {
@@ -1885,6 +1945,13 @@ export default function LiveDisplay() {
       URL.revokeObjectURL(boomerangUrl)
       setBoomerangUrl(null)
     }
+    setBoomerangStripBlob(null)
+    updateStripState('idle')
+    boomerangStripPromiseRef.current = null
+    if (boomerangStripUrl) {
+      URL.revokeObjectURL(boomerangStripUrl)
+      setBoomerangStripUrl(null)
+    }
     boomerangDiscardRef.current = true
     if (mediaRecorderRef.current?.state === 'recording') {
       try { mediaRecorderRef.current.stop() } catch { /* ignore */ }
@@ -1894,7 +1961,7 @@ export default function LiveDisplay() {
       URL.revokeObjectURL(boomerangReversedUrl)
       setBoomerangReversedUrl(null)
     }
-  }, [boomerangUrl, boomerangReversedUrl])
+  }, [boomerangUrl, boomerangReversedUrl, boomerangStripUrl, updateStripState])
 
   // ── Ping-pong boomerang playback ──
   // Once both clips exist (forward WebM + reversed WebM), alternate them:
@@ -1910,6 +1977,85 @@ export default function LiveDisplay() {
     const destroy = createPingPongPlayer(videoA, videoB)
     return destroy
   }, [showComposite, guidedStage, boomerangUrl, boomerangReversedUrl])
+
+  // ── FINAL-stage slot sync ("sabay-sabay" boomerangs) ──
+  // Every template slot's boomerang is registered here, then the controller
+  // starts ALL slots together and re-aligns them on every shared cycle
+  // boundary (one full forward+reverse of the longest clip), so the whole
+  // strip plays in sync instead of each slot drifting on its own clock.
+  const finalSlotVideosRef = useRef<Map<number, { a: HTMLVideoElement; b: HTMLVideoElement | null }>>(new Map())
+  const [finalSlotsRegistered, setFinalSlotsRegistered] = useState(0)
+
+  const registerFinalSlotVideo = useCallback(
+    (idx: number, a: HTMLVideoElement | null, b: HTMLVideoElement | null) => {
+      if (!a) {
+        finalSlotVideosRef.current.delete(idx)
+      } else {
+        finalSlotVideosRef.current.set(idx, { a, b })
+      }
+      setFinalSlotsRegistered((n) => n + 1)
+    },
+    []
+  )
+
+  useEffect(() => {
+    if (guidedStage !== 'FINAL') return
+    const entries = Array.from(finalSlotVideosRef.current.entries()).filter(
+      ([i]) => !!frameBoomerangs[i]
+    )
+    if (entries.length === 0) return
+    let destroyed = false
+    let resetInterval: ReturnType<typeof setInterval> | null = null
+
+    const start = async () => {
+      // Wait until every forward clip reports its duration (max ~4 s)
+      const deadline = performance.now() + 4000
+      while (performance.now() < deadline) {
+        const allReady = entries.every(
+          ([, { a }]) => Number.isFinite(a.duration) && a.duration > 0.05
+        )
+        if (allReady) break
+        await new Promise((r) => setTimeout(r, 100))
+      }
+      if (destroyed) return
+      const durations = entries.map(([, { a }]) =>
+        Number.isFinite(a.duration) && a.duration > 0.05 ? a.duration : 3
+      )
+      const cycleMs = 2 * Math.max(...durations) * 1000
+
+      const resetAll = () => {
+        for (const [, { a, b }] of entries) {
+          try {
+            a.pause()
+            if (b) {
+              b.pause()
+              b.currentTime = 0
+              b.style.display = 'none'
+              a.style.display = 'block'
+              a.loop = false
+            } else {
+              a.loop = true
+            }
+            a.currentTime = 0
+            const p = a.play()
+            if (p) p.catch(() => {})
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+
+      // Kick every slot off at the same instant…
+      resetAll()
+      // …and re-align on every shared cycle boundary so they stay in sync.
+      resetInterval = setInterval(resetAll, cycleMs)
+    }
+    start()
+    return () => {
+      destroyed = true
+      if (resetInterval) clearInterval(resetInterval)
+    }
+  }, [guidedStage, finalSlotsRegistered, frameBoomerangs])
 
   // ── Custom background upload ──
   const handleCustomBgUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2700,15 +2846,30 @@ export default function LiveDisplay() {
     setGuidedStage('CAPTURING')
   }, [activeSession?.id, retakePhotos])
 
-  // ── Upload the boomerang webm as a video share (idempotent) ──
+  // ── Upload the composited TEMPLATE boomerang as a video share (idempotent) ──
   // Uploads once; afterwards the QR scan page + emails can reference it.
+  // Prefers the composited template strip video (what the guest sees + downloads
+  // on the kiosk) and falls back to the raw whole-session clip. The composited
+  // render is small (~1-3 MB) so it fits within serverless body limits.
   const uploadBoomerangShare = useCallback(async (): Promise<string | null> => {
     if (boomerangShareUrl) return boomerangShareUrl
-    if (!boomerangBlob) return null
+    // Give the FINAL-stage build effect a beat to start the composited render
+    // (it runs after the next paint — the email flow awaits us in the same tick
+    // that enters FINAL, so the promise may not exist yet).
+    const waitStart = performance.now() + 5000
+    while (boomerangStripStateRef.current === 'idle' && performance.now() < waitStart) {
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    // Wait for the composited template render attempt (if one is in flight)
+    let stripBlob = boomerangStripBlob
+    if (!stripBlob && boomerangStripPromiseRef.current) {
+      try { stripBlob = await boomerangStripPromiseRef.current } catch { stripBlob = null }
+    }
+    const blob = stripBlob ?? boomerangBlob
+    if (!blob) return null
     setBoomerangUploading(true)
     try {
-      // Upload the boomerang webm (25 MB API limit; 12s 480p is 1-4 MB)
-      const videoDataUrl = await blobToDataUrl(boomerangBlob)
+      const videoDataUrl = await blobToDataUrl(blob)
       const res = await fetch('/api/photo-shares', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2727,13 +2888,58 @@ export default function LiveDisplay() {
     } finally {
       setBoomerangUploading(false)
     }
-  }, [boomerangBlob, boomerangShareUrl, activeSession?.id])
+  }, [boomerangBlob, boomerangStripBlob, boomerangShareUrl, activeSession?.id])
+
+  // ── Build the composited TEMPLATE boomerang video when the FINAL stage is ──
+  //    reached: template design + each slot's ping-pong clip + QR + overlay.
+  //    Built once per FINAL entry (retakes reset the state). ──
+  useEffect(() => {
+    if (guidedStage !== 'FINAL') return
+    if (boomerangStripState !== 'idle') return
+    const slotCount = photoPlaceholders.length
+    const slots = Array.from({ length: slotCount }, (_, i) => ({
+      src: frameBoomerangs[i]?.url ?? '',
+      reversedSrc: frameBoomerangs[i]?.reversedUrl ?? null,
+    }))
+    if (!slots.some((s) => s.src)) {
+      updateStripState('failed')
+      return
+    }
+    updateStripState('building')
+    const buildPromise = renderBoomerangStripVideo({
+      stripUrl: selectedTemplate?.stripImageUrl || selectedTemplate?.frameUrl || null,
+      overlayUrl: selectedTemplate?.overlayUrl || null,
+      placeholdersRaw: selectedTemplate?.placeholders ?? null,
+      slots,
+      qrDataUrl: shareQrDataUrl,
+      maxWidth: 480,
+      fps: 15,
+      videoBitsPerSecond: 1_000_000,
+      cycles: 2,
+    })
+      .then((result) => result?.blob ?? null)
+      .catch(() => null)
+    boomerangStripPromiseRef.current = buildPromise
+    ;(async () => {
+      const blob = await buildPromise
+      if (blob) {
+        setBoomerangStripBlob(blob)
+        setBoomerangStripUrl(URL.createObjectURL(blob))
+        updateStripState('ready')
+        toast.success('Template boomerang ready — download, scan page, and email use it', { duration: 3000 })
+      } else {
+        updateStripState('failed')
+      }
+    })()
+  }, [guidedStage, boomerangStripState, frameBoomerangs, photoPlaceholders.length, selectedTemplate, shareQrDataUrl, updateStripState])
 
   // ── Auto-upload the boomerang when the FINAL stage is reached so the QR ──
   //    scan page always includes the boomerang (guests scan after finishing). ──
   useEffect(() => {
     if (guidedStage !== 'FINAL') return
-    if (!boomerangBlob || boomerangShareUrl || boomerangUploading) return
+    if (boomerangStripState === 'building') return // wait for the template render
+    if (!boomerangBlob && !boomerangStripBlob) return
+    if (boomerangShareUrl || boomerangUploading) return
     let cancelled = false
     ;(async () => {
       const url = await uploadBoomerangShare()
@@ -2744,7 +2950,7 @@ export default function LiveDisplay() {
     return () => {
       cancelled = true
     }
-  }, [guidedStage, boomerangBlob, boomerangShareUrl, boomerangUploading, uploadBoomerangShare])
+  }, [guidedStage, boomerangStripState, boomerangBlob, boomerangStripBlob, boomerangShareUrl, boomerangUploading, uploadBoomerangShare])
 
   // ── Boomerang email: ensure the webm is uploaded, then mail the link ──
   const emailBoomerangToGuest = useCallback(async (email: string) => {
@@ -2792,17 +2998,26 @@ export default function LiveDisplay() {
   }, [boomerangBlob, activeSession, compositeImage, selectedTemplate?.name, boomerangShareUrl, boomerangUploading, uploadBoomerangShare])
 
   // ── 'Looks good!' → FINAL (+ honest auto-emails per template config) ──
-  const enterFinalStage = useCallback(() => {
+  // Sequenced so the boomerang upload FINISHES before the photo email is sent:
+  // the photo email then carries the boomerang link (and the mailer attaches
+  // the video file server-side) instead of always racing it with a null URL.
+  const enterFinalStage = useCallback(async () => {
     setGuidedStage('FINAL')
     const email = guestEmail.trim()
     if (!email) return
-    if (compositeImage && selectedTemplate?.emailStatic !== false) {
-      handleEmail(email, compositeImage)
-    }
+    // 1. Upload the boomerang first (composited template version preferred)
     if (boomerangBlob && selectedTemplate?.emailBoomerang !== false) {
-      emailBoomerangToGuest(email)
+      await uploadBoomerangShare()
     }
-  }, [guestEmail, compositeImage, selectedTemplate, boomerangBlob, handleEmail, emailBoomerangToGuest])
+    // 2. Photo email — now includes the boomerang link + attachment
+    if (compositeImage && selectedTemplate?.emailStatic !== false) {
+      await handleEmail(email, compositeImage)
+    }
+    // 3. Dedicated boomerang email (when the template wants both)
+    if (boomerangBlob && selectedTemplate?.emailBoomerang !== false) {
+      await emailBoomerangToGuest(email)
+    }
+  }, [guestEmail, compositeImage, selectedTemplate, boomerangBlob, handleEmail, emailBoomerangToGuest, uploadBoomerangShare])
 
   // ── Template timer staff helpers ──
   const extendTemplateTimer = useCallback(() => {
@@ -2961,7 +3176,11 @@ export default function LiveDisplay() {
                 </span>
               )
             ) : clip ? (
-              <FrameBoomerangVideo src={clip.url} reversedSrc={clip.reversedUrl} />
+              <FrameBoomerangVideo
+                src={clip.url}
+                reversedSrc={clip.reversedUrl}
+                onRegister={(a, b) => registerFinalSlotVideo(i, a, b)}
+              />
             ) : photo ? (
               <img
                 src={photo}
@@ -3537,8 +3756,26 @@ export default function LiveDisplay() {
                         {finalStripBox && renderBoomerangStrip(finalStripBox)}
                       </div>
 
-                      {/* Full-session boomerang video (ping-pong when reversed) */}
-                      {boomerangUrl ? (
+                      {/* Preview of what will be downloaded/uploaded/emailed:
+                          the composited TEMPLATE boomerang when ready, else
+                          the raw whole-session clip (ping-pong when reversed) */}
+                      {boomerangStripUrl ? (
+                        <div className="relative w-full max-w-[180px] bg-black rounded-lg overflow-hidden flex items-center justify-center">
+                          <video
+                            src={boomerangStripUrl}
+                            autoPlay
+                            loop
+                            muted
+                            playsInline
+                            className="max-h-28 w-auto"
+                          />
+                        </div>
+                      ) : boomerangStripState === 'building' ? (
+                        <p className="text-[11px] text-purple-300 flex items-center gap-1.5">
+                          <Loader2 className="size-3 animate-spin" />
+                          Building template boomerang...
+                        </p>
+                      ) : boomerangUrl ? (
                         <div className="relative w-full max-w-[180px] bg-black rounded-lg overflow-hidden flex items-center justify-center">
                           <video
                             ref={pingPongVideoARef}
@@ -3571,11 +3808,11 @@ export default function LiveDisplay() {
                       <Button
                         size="sm"
                         onClick={downloadBoomerang}
-                        disabled={!boomerangBlob}
+                        disabled={!boomerangStripBlob && !boomerangBlob}
                         className="gap-1.5 bg-purple-600 hover:bg-purple-700 text-white"
                       >
                         <Download className="size-4" />
-                        Download Boomerang
+                        Download Boomerang (template)
                       </Button>
                       {boomerangUploading && (
                         <p className="text-[11px] text-stone-400 flex items-center gap-1.5">
