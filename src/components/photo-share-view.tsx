@@ -30,6 +30,11 @@ interface ShareData {
  * video simply loops so something is always visible; if reversal fails we keep
  * the plain loop forever (graceful degradation).
  */
+/** Derive the download file extension from the stored video URL (.mp4 / .webm). */
+function videoExt(url: string | null | undefined): string {
+  return /\.mp4(\?|$)/i.test(url ?? '') ? '.mp4' : '.webm'
+}
+
 function BoomerangPlayer({
   src,
   className,
@@ -245,7 +250,7 @@ export default function PhotoShareView({ token }: { token: string }) {
                 size="lg"
                 className="bg-emerald-500 hover:bg-emerald-400 text-white font-semibold gap-2"
               >
-                <a href={share.photoUrl} download={`boomerang-${share.token}.webm`} target="_blank" rel="noopener noreferrer">
+                <a href={share.photoUrl} download={`boomerang-${share.token}${videoExt(share.photoUrl)}`} target="_blank" rel="noopener noreferrer">
                   <Download className="size-5" />
                   Save my boomerang video
                 </a>
@@ -316,7 +321,7 @@ export default function PhotoShareView({ token }: { token: string }) {
                   >
                     <a
                       href={share.boomerangPhotoUrl}
-                      download={`boomerang-${share.token}.webm`}
+                      download={`boomerang-${share.token}${videoExt(share.boomerangPhotoUrl)}`}
                       target="_blank"
                       rel="noopener noreferrer"
                     >
