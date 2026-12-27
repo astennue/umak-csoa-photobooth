@@ -35,11 +35,41 @@ export async function GET(request: NextRequest) {
         skip,
         take: limit,
         orderBy: { createdAt: 'desc' },
+        include: { user: { select: { id: true, name: true, email: true, role: true } } },
       }),
       db.auditLog.count({ where }),
     ]);
 
-    return successResponse(items, 200, { total, page, limit });
+    // Resolve the human-readable performer name for each row.
+    // Older rows store the raw user UUID in performedBy with userId null, so
+    // resolve BOTH fields through a user lookup map.
+    const candidateIds = Array.from(
+      new Set(items.flatMap((i) => [i.userId, i.performedBy]).filter((v): v is string => !!v))
+    );
+    const userMap = new Map<string, { name: string; email: string; role: string }>();
+    if (candidateIds.length > 0) {
+      const users = await db.user.findMany({
+        where: { id: { in: candidateIds } },
+        select: { id: true, name: true, email: true, role: true },
+      });
+      for (const u of users) userMap.set(u.id, { name: u.name, email: u.email, role: u.role });
+    }
+
+    const withNames = items.map((item) => {
+      const info =
+        (item.userId && userMap.get(item.userId)) ||
+        (item.performedBy && userMap.get(item.performedBy)) ||
+        item.user ||
+        null;
+      return {
+        ...item,
+        performedByName: info?.name ?? null,
+        performedByEmail: info?.email ?? null,
+        performedByRole: info?.role ?? null,
+      };
+    });
+
+    return successResponse(withNames, 200, { total, page, limit });
   } catch (err: any) {
     return errorResponse(err.message, 500);
   }

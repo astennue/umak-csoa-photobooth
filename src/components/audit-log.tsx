@@ -55,6 +55,9 @@ interface AuditItem {
   entityId: string | null
   details: string | null
   performedBy: string | null
+  performedByName?: string | null
+  performedByEmail?: string | null
+  performedByRole?: string | null
   createdAt: string
 }
 
@@ -389,7 +392,9 @@ export default function AuditLogPage() {
                           )}
                         </TableCell>
                         <TableCell className="text-sm">
-                          {log.performedBy || <span className="text-muted-foreground italic">System</span>}
+                          {log.performedByName || log.performedBy || (
+                            <span className="text-muted-foreground italic">System</span>
+                          )}
                         </TableCell>
                         <TableCell>
                           <Button variant="ghost" size="icon" className="size-7" onClick={(e) => { e.stopPropagation(); openDetail(log) }}>
@@ -436,8 +441,10 @@ export default function AuditLogPage() {
                       <span className="text-xs text-muted-foreground">
                         {format(new Date(log.createdAt), 'PPpp')}
                       </span>
-                      {log.performedBy && (
-                        <span className="text-xs text-muted-foreground">by {log.performedBy}</span>
+                      {(log.performedByName || log.performedBy) && (
+                        <span className="text-xs text-muted-foreground">
+                          by {log.performedByName || log.performedBy}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -521,7 +528,12 @@ export default function AuditLogPage() {
                   </div>
                   <div>
                     <span className="text-muted-foreground">Performed By</span>
-                    <p className="font-medium">{selectedLog.performedBy || 'System'}</p>
+                    <p className="font-medium">
+                      {selectedLog.performedByName || selectedLog.performedBy || 'System'}
+                    </p>
+                    {selectedLog.performedByEmail && (
+                      <p className="text-xs text-muted-foreground">{selectedLog.performedByEmail}</p>
+                    )}
                   </div>
                   <div>
                     <span className="text-muted-foreground">Organization ID</span>

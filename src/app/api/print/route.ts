@@ -210,6 +210,9 @@ export async function POST(request: NextRequest) {
             copies: numCopies,
             sessionId: sessionId || null,
           }),
+          // userId links the row to the User record (relation + name display);
+          // performedBy kept for backward compatibility with older rows.
+          userId: ctx.userId,
           performedBy: ctx.userId,
           sessionId: sessionId?.trim() || null,
         },
