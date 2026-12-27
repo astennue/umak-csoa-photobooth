@@ -60,7 +60,10 @@ export async function POST(request: NextRequest) {
       if (!videoMatch) {
         return errorResponse('Unsupported video dataUrl format (use video/webm)', 400)
       }
-      mimeType = videoMatch[1]
+      // Supabase Storage rejects uploads with the video/webm MIME type, so the
+      // boomerang is stored as generic binary. The .webm filename keeps the
+      // format for downloads and browsers sniff + play the bytes in <video>.
+      mimeType = 'application/octet-stream'
       buffer = Buffer.from(videoMatch[2], 'base64')
       if (buffer.length > MAX_VIDEO_BYTES) {
         return errorResponse('Video too large (max 25 MB)', 413)
