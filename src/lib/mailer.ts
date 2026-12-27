@@ -54,8 +54,9 @@ export interface SendMailResult {
 const MAX_PHOTO_ATTACHMENT_BYTES = 8 * 1024 * 1024
 
 // ─── Resend client (lazy) ─────────────────────────────────────────────────
-function getResendClient(): Resend | null {
-  const apiKey = process.env.RESEND_API_KEY
+// API key priority: EmailConfig DB row (resend_api_key) → RESEND_API_KEY env.
+function getResendClient(dbApiKey?: string): Resend | null {
+  const apiKey = (dbApiKey && dbApiKey.trim()) || process.env.RESEND_API_KEY
   if (!apiKey || apiKey === 're_xxxxx' || apiKey.trim() === '') {
     return null
   }
@@ -70,6 +71,10 @@ export interface SmtpSettings {
   smtpPass?: string
   fromName: string
   fromEmail?: string
+  /** Resend API key stored in EmailConfig (falls back to RESEND_API_KEY env). */
+  resendApiKey?: string
+  /** Verified sender address for Resend (falls back to fromEmail, then onboarding@resend.dev). */
+  resendFrom?: string
 }
 
 async function loadEmailConfig(): Promise<SmtpSettings> {
@@ -85,8 +90,10 @@ async function loadEmailConfig(): Promise<SmtpSettings> {
   const smtpPass = configMap['smtp_pass']
   const fromName = configMap['from_name'] || 'UMak CSOA Photobooth'
   const fromEmail = configMap['from_email'] || smtpUser
+  const resendApiKey = configMap['resend_api_key']
+  const resendFrom = configMap['resend_from']
 
-  return { smtpHost, smtpPort, smtpUser, smtpPass, fromName, fromEmail }
+  return { smtpHost, smtpPort, smtpUser, smtpPass, fromName, fromEmail, resendApiKey, resendFrom }
 }
 
 // ─── dataUrl parsing ──────────────────────────────────────────────────────
@@ -301,11 +308,16 @@ export async function sendMail(opts: SendMailOptions): Promise<SendMailResult> {
   }
 
   // ─── Priority 2: Resend fallback ─────────────────────────────────────────
-  const resend = getResendClient()
+  // Sender priority: EmailConfig resend_from → from_email → onboarding@resend.dev
+  const resendFromAddr =
+    (smtpSettings?.resendFrom && smtpSettings.resendFrom.trim()) ||
+    (smtpSettings?.fromEmail && smtpSettings.fromEmail.trim()) ||
+    'onboarding@resend.dev'
+  const resend = getResendClient(smtpSettings?.resendApiKey)
   if (resend) {
     try {
       const emailResult = await resend.emails.send({
-        from: 'UMak CSOA Photobooth <onboarding@resend.dev>',
+        from: `${smtpSettings?.fromName || 'UMak CSOA Photobooth'} <${resendFromAddr}>`,
         to,
         subject,
         html,
@@ -323,17 +335,39 @@ export async function sendMail(opts: SendMailOptions): Promise<SendMailResult> {
             : [],
       })
 
-      const messageId = emailResult.data?.id || 'sent-via-resend'
-      if (!opts.skipLog) {
-        await logEmail({
-          to,
-          subject,
-          status: 'SENT',
-          photoUrl: opts.photoUrl ?? (attachPhoto ? `attachment:${fileName}` : null),
-          sessionId: opts.sessionId,
-        })
+      // The Resend SDK does NOT throw on API errors — it returns { data, error }.
+      // A response with .error set must be treated as a failed send.
+      const apiError = (emailResult as any)?.error
+      if (apiError) {
+        const errMessage =
+          typeof apiError === 'object'
+            ? (apiError.message || apiError.name || JSON.stringify(apiError))
+            : String(apiError)
+        lastError = `Resend API error: ${errMessage}`
+        console.warn('[Mailer] Resend API rejected the email:', lastError)
+        if (!opts.skipLog) {
+          await logEmail({
+            to,
+            subject,
+            status: 'FAILED',
+            error: lastError,
+            sessionId: opts.sessionId,
+          })
+        }
+        // Fall through to queue
+      } else {
+        const messageId = emailResult.data?.id || 'sent-via-resend'
+        if (!opts.skipLog) {
+          await logEmail({
+            to,
+            subject,
+            status: 'SENT',
+            photoUrl: opts.photoUrl ?? (attachPhoto ? `attachment:${fileName}` : null),
+            sessionId: opts.sessionId,
+          })
+        }
+        return { sent: true, provider: 'resend', messageId }
       }
-      return { sent: true, provider: 'resend', messageId }
     } catch (resendErr: any) {
       lastError = resendErr?.message || 'Resend send failed'
       console.warn('[Mailer] Resend send failed:', lastError)

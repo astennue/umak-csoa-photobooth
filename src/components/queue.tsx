@@ -591,9 +591,20 @@ export default function QueuePage() {
       }).then(r => r.json()),
     onSuccess: (res) => {
       if (res.success) {
-        toast.success('Next guest called', {
-          description: `${res.data.name} is notified (position #${res.data.position}) — use Go Live to start their session.`,
-        })
+        // Surface the email notification result so staff know whether the
+        // guest actually received the "you're next" email or only saw the
+        // on-screen status change.
+        const emailSent = res.data?.emailSent === true
+        const emailError = res.data?.emailError
+        if (emailSent) {
+          toast.success('Next guest called', {
+            description: `${res.data.name} is notified (position #${res.data.position}) — a notification email was sent. Use Go Live to start their session.`,
+          })
+        } else {
+          toast.warning('Next guest called — email not sent', {
+            description: `${res.data.name} is notified (position #${res.data.position}).${emailError ? ` Email: ${emailError}` : ' Email delivery is not configured — set up SMTP or Resend in Email Settings.'} Use Go Live to start their session.`,
+          })
+        }
         queryClient.invalidateQueries({ queryKey: ['queue'] })
       } else {
         toast.error('Error', { description: res.error || 'Failed to call next guest' })

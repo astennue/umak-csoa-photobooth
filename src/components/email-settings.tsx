@@ -53,6 +53,8 @@ export default function EmailSettings() {
   const [smtpPass, setSmtpPass] = useState('')
   const [fromName, setFromName] = useState('')
   const [fromEmail, setFromEmail] = useState('')
+  const [resendApiKey, setResendApiKey] = useState('')
+  const [resendFrom, setResendFrom] = useState('')
   const [testEmail, setTestEmail] = useState('')
   const [hasLoadedDefaults, setHasLoadedDefaults] = useState(false)
 
@@ -84,11 +86,15 @@ export default function EmailSettings() {
     // Password is masked; don't populate it
     if (!fromName) setFromName(configMap['from_name'] || '')
     if (!fromEmail) setFromEmail(configMap['from_email'] || '')
+    if (!resendFrom) setResendFrom(configMap['resend_from'] || '')
     setHasLoadedDefaults(true)
   }
 
   const isConfigured = configData?.some(
     (c) => c.key === 'smtp_user' && c.isSet
+  )
+  const isResendConfigured = configData?.some(
+    (c) => c.key === 'resend_api_key' && c.isSet
   )
 
   // Save mutation
@@ -100,10 +106,15 @@ export default function EmailSettings() {
         smtpUser,
         fromName,
         fromEmail,
+        resendFrom,
       }
       // Only send password if user entered a new one (not the masked value)
       if (smtpPass && !smtpPass.includes('****')) {
         body.smtpPass = smtpPass
+      }
+      // Only send the Resend API key if the user entered a new one (not masked)
+      if (resendApiKey && !resendApiKey.includes('****')) {
+        body.resendApiKey = resendApiKey
       }
       const res = await fetch('/api/settings/email', {
         method: 'POST',
@@ -117,8 +128,9 @@ export default function EmailSettings() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['email-config'] })
       setSmtpPass('')
+      setResendApiKey('')
       toast.success('Email configuration saved', {
-        description: 'SMTP settings have been updated.',
+        description: 'SMTP and Resend settings have been updated.',
       })
     },
     onError: (err: Error) => {
@@ -334,6 +346,48 @@ export default function EmailSettings() {
                 Email address shown in the &quot;From&quot; field (usually same
                 as SMTP User)
               </p>
+            </div>
+
+            {/* ── Resend fallback section ───────────────────────────── */}
+            <div className="rounded-lg border border-amber-200 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20 p-4 space-y-4">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-semibold">Resend Fallback (optional)</p>
+                <Badge variant={isResendConfigured ? 'default' : 'outline'} className="gap-1">
+                  {isResendConfigured ? 'Configured' : 'Not Set'}
+                </Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                When SMTP is unavailable or unconfigured, emails are sent via the
+                Resend API instead of being queued.
+              </p>
+              <div className="space-y-2">
+                <Label htmlFor="resend-key">Resend API Key</Label>
+                <Input
+                  id="resend-key"
+                  type="password"
+                  value={resendApiKey}
+                  onChange={(e) => setResendApiKey(e.target.value)}
+                  placeholder={isResendConfigured ? '•••• (saved — enter new to replace)' : 're_...'}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Get one at resend.com → API Keys. Leave blank to keep the saved key.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="resend-from">Resend Sender Address</Label>
+                <Input
+                  id="resend-from"
+                  type="email"
+                  value={resendFrom}
+                  onChange={(e) => setResendFrom(e.target.value)}
+                  placeholder="you@yourdomain.com"
+                />
+                <p className="text-xs text-muted-foreground">
+                  Must be a Resend-verified address/domain (e.g.
+                  onboarding@resend.dev works for testing). Falls back to From
+                  Email above.
+                </p>
+              </div>
             </div>
 
             {/* Test Email (optional recipient) */}

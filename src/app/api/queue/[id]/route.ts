@@ -3,6 +3,7 @@ import { db } from '@/lib/db';
 import { successResponse, errorResponse } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg } from '@/lib/auth';
 import { QUEUE_STATUSES, QUEUE_TRANSITIONS } from '@/lib/status';
+import { sendMail } from '@/lib/mailer';
 
 const VALID_STATUSES: string[] = [...QUEUE_STATUSES];
 
@@ -180,6 +181,35 @@ export async function PATCH(
     if (status === 'ACTIVE') updateData.activatedAt = new Date();
     if (status === 'COMPLETED') updateData.completedAt = new Date();
 
+    // Manual "Notify": best-effort email mirroring the call-next flow, so
+    // guests notified via the per-row button also receive the email.
+    // Email issues must NEVER fail the status update.
+    let emailSent = false;
+    let emailError: string | null = null;
+    if (
+      status === 'NOTIFIED' &&
+      existing.status !== 'NOTIFIED' &&
+      existing.email &&
+      existing.email.trim() !== ''
+    ) {
+      try {
+        const result = await sendMail({
+          to: existing.email,
+          subject: `You're next in line — ${existing.event?.name || 'Photobooth'}`,
+          text:
+            `Hi ${existing.name}!\n\n` +
+            `You're next in line for "${existing.event?.name || 'Photobooth'}" (queue position #${existing.position}).\n\n` +
+            `Please proceed to the photobooth now. Enjoy!`,
+          sessionId: existing.sessionId ?? undefined,
+        });
+        emailSent = result.sent;
+        emailError = result.error ?? null;
+      } catch (mailErr: any) {
+        emailError = mailErr?.message || 'Queue notify email failed';
+        console.warn('[Queue] Notify email failed:', emailError);
+      }
+    }
+
     const entry = await db.queueEntry.update({
       where: { id },
       data: updateData,
@@ -189,7 +219,7 @@ export async function PATCH(
       },
     });
 
-    return successResponse(entry);
+    return successResponse({ ...entry, emailSent, emailError });
   } catch (err: any) {
     return errorResponse(err.message, 500);
   }
