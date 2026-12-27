@@ -52,6 +52,37 @@ export interface SendMailResult {
 
 /** Photos larger than this are not attached (links are used instead). */
 const MAX_PHOTO_ATTACHMENT_BYTES = 8 * 1024 * 1024
+/** Boomerang videos larger than this are not attached (links are used instead). */
+const MAX_VIDEO_ATTACHMENT_BYTES = 20 * 1024 * 1024
+
+/**
+ * Downloads the boomerang video server-side from its public share URL so it
+ * can be ATTACHED to the email (guests receive the actual .mp4/.webm file,
+ * not just a link — many guests miss link-only emails).
+ * Returns null on any failure — the link remains in the body either way.
+ */
+async function fetchVideoAttachment(
+  videoUrl: string
+): Promise<{ buffer: Buffer; filename: string; contentType: string } | null> {
+  try {
+    if (!/^https?:\/\//i.test(videoUrl)) return null
+    const res = await fetch(videoUrl, { signal: AbortSignal.timeout(15000) })
+    if (!res.ok) return null
+    const contentType = (res.headers.get('content-type') || '').split(';')[0].trim()
+    const urlLooksVideo = /\.(mp4|webm)(\?|$)/i.test(videoUrl)
+    if (!contentType.startsWith('video/') && !urlLooksVideo) return null
+    const buf = Buffer.from(await res.arrayBuffer())
+    if (buf.length === 0 || buf.length > MAX_VIDEO_ATTACHMENT_BYTES) return null
+    const ext = contentType.includes('webm') || /\.webm(\?|$)/i.test(videoUrl) ? 'webm' : 'mp4'
+    return {
+      buffer: buf,
+      filename: `boomerang-${Date.now()}.${ext}`,
+      contentType: contentType || (ext === 'mp4' ? 'video/mp4' : 'video/webm'),
+    }
+  } catch {
+    return null
+  }
+}
 
 // ─── Resend client (lazy) ─────────────────────────────────────────────────
 // API key priority: EmailConfig DB row (resend_api_key) → RESEND_API_KEY env.
@@ -135,7 +166,7 @@ function buildDefaultHtml(opts: SendMailOptions, hasInlinePhoto: boolean): strin
   const message = opts.text || 'Here is your photo from the UMak CSOA Photobooth!'
   const links: { label: string; url: string }[] = []
   if (opts.photoUrl) links.push({ label: 'Download your photo', url: opts.photoUrl })
-  if (opts.videoUrl) links.push({ label: 'View your video', url: opts.videoUrl })
+  if (opts.videoUrl) links.push({ label: 'View / download your boomerang video', url: opts.videoUrl })
 
   const linksHtml = links.length
     ? `<div style="text-align:center; margin: 20px 0 0;">
@@ -227,6 +258,13 @@ export async function sendMail(opts: SendMailOptions): Promise<SendMailResult> {
   const attachPhoto = !!photo && photo.buffer.length <= MAX_PHOTO_ATTACHMENT_BYTES
   const fileName = `photobooth-photo-${Date.now()}.${photo?.extension || 'png'}`
 
+  // Boomerang video attachment — fetched server-side from the public share URL
+  // (keeps request bodies small AND guarantees the guest receives the file).
+  let videoAttachment: { buffer: Buffer; filename: string; contentType: string } | null = null
+  if (opts.videoUrl) {
+    videoAttachment = await fetchVideoAttachment(opts.videoUrl)
+  }
+
   const html = opts.html ?? buildDefaultHtml(opts, attachPhoto)
   const text = opts.text || 'Here is your photo from the UMak CSOA Photobooth!'
 
@@ -254,22 +292,34 @@ export async function sendMail(opts: SendMailOptions): Promise<SendMailResult> {
         },
       })
 
-      const attachments = attachPhoto && photo
-        ? [
-            {
-              filename: fileName,
-              content: photo.buffer,
-              contentType: photo.mimeType,
-              cid: 'photobooth-photo', // Referenced in HTML as <img src="cid:photobooth-photo" />
-            },
-            {
-              filename: fileName,
-              content: photo.buffer,
-              contentType: photo.mimeType,
-              disposition: 'attachment',
-            },
-          ]
-        : []
+      const attachments = [
+        ...(attachPhoto && photo
+          ? [
+              {
+                filename: fileName,
+                content: photo.buffer,
+                contentType: photo.mimeType,
+                cid: 'photobooth-photo', // Referenced in HTML as <img src="cid:photobooth-photo" />
+              },
+              {
+                filename: fileName,
+                content: photo.buffer,
+                contentType: photo.mimeType,
+                disposition: 'attachment',
+              },
+            ]
+          : []),
+        ...(videoAttachment
+          ? [
+              {
+                filename: videoAttachment.filename,
+                content: videoAttachment.buffer,
+                contentType: videoAttachment.contentType,
+                disposition: 'attachment',
+              },
+            ]
+          : []),
+      ]
 
       const info = await transporter.sendMail({
         from: `"${smtpSettings.fromName}" <${smtpSettings.fromEmail}>`,
@@ -322,17 +372,26 @@ export async function sendMail(opts: SendMailOptions): Promise<SendMailResult> {
         subject,
         html,
         text,
-        attachments:
-          attachPhoto && photo
+        attachments: [
+          ...(attachPhoto && photo
             ? [
                 {
                   filename: fileName,
                   content: photo.buffer,
-                  content_type: photo.mimeType,
-                  disposition: 'attachment',
+                  contentType: photo.mimeType,
                 },
               ]
-            : [],
+            : []),
+          ...(videoAttachment
+            ? [
+                {
+                  filename: videoAttachment.filename,
+                  content: videoAttachment.buffer,
+                  contentType: videoAttachment.contentType,
+                },
+              ]
+            : []),
+        ],
       })
 
       // The Resend SDK does NOT throw on API errors — it returns { data, error }.
