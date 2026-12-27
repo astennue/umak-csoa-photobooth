@@ -30,13 +30,15 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json()
-    const { to, subject, message, photoDataUrl, templateName, sessionId } = body as {
+    const { to, subject, message, photoDataUrl, templateName, sessionId, videoUrl, photoUrl } = body as {
       to: string
       subject: string
       message: string
       photoDataUrl: string
       templateName?: string
       sessionId?: string
+      videoUrl?: string
+      photoUrl?: string
     }
 
     // Validate required fields
@@ -60,6 +62,8 @@ export async function POST(request: NextRequest) {
       photoDataUrl,
       templateName,
       sessionId,
+      videoUrl,
+      photoUrl,
     })
 
     if (result.sent) {
