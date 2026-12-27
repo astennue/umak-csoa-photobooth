@@ -466,11 +466,13 @@ export default function VirtualBackground({ onCapture }: VirtualBackgroundProps)
         let personPixelCount = 0
         for (let i = 0; i < pixels.length; i += 4) {
           const category = needsScaling ? pixels[i] * 255 : pixels[i]
-          // NOTE: MediaPipe selfie segmentation category mask is INVERTED relative to intuition:
-          // category 0 = PERSON (foreground), non-zero = background. Verified against production
-          // screenshots (2026-02): treating `category > 0` as person painted the background
-          // image ONTO the subject. Keep this inversion.
-          const isPerson = category === 0
+          // MediaPipe selfie segmentation category mask convention:
+          //   category 0   = BACKGROUND
+          //   non-zero     = PERSON (foreground)
+          // Earlier this was inverted (category 0 treated as person), which painted
+          // the background effect ONTO the subject — reported by the client as
+          // "baliktad" (backwards). Fixed: non-zero = person.
+          const isPerson = category !== 0
           if (isPerson) personPixelCount++
           pixels[i] = 255     // R
           pixels[i + 1] = 255 // G
