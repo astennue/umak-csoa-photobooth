@@ -218,6 +218,53 @@ const DEFAULT_VIDEO_HEIGHT = 720
 /*  Canvas overlays ONLY when virtual background is active.            */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* FrameBoomerangVideo — one template slot playing a ping-pong boomerang */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A single per-frame boomerang clip rendered inside a template photo slot.
+ * Plays forward, then reversed, forever (true "boomerang" motion) via
+ * createPingPongPlayer. Degrades to a plain forward loop when the reversed
+ * clip is missing (best-effort generation can fail on slow devices).
+ */
+function FrameBoomerangVideo({ src, reversedSrc }: { src: string; reversedSrc?: string | null }) {
+  const aRef = useRef<HTMLVideoElement>(null)
+  const bRef = useRef<HTMLVideoElement>(null)
+
+  useEffect(() => {
+    const a = aRef.current
+    const b = bRef.current
+    if (!a || !b || !reversedSrc) return
+    const destroy = createPingPongPlayer(a, b)
+    return destroy
+  }, [src, reversedSrc])
+
+  return (
+    <>
+      <video
+        ref={aRef}
+        src={src}
+        autoPlay
+        loop={!reversedSrc}
+        muted
+        playsInline
+        className="absolute inset-0 w-full h-full object-cover"
+      />
+      {reversedSrc && (
+        <video
+          ref={bRef}
+          src={reversedSrc}
+          muted
+          playsInline
+          className="absolute inset-0 w-full h-full object-cover"
+          style={{ display: 'none' }}
+        />
+      )}
+    </>
+  )
+}
+
 export default function LiveDisplay() {
   const { setCurrentPage, activeSession, setActiveSession, selectedEventId } = useAppStore()
 
@@ -294,6 +341,14 @@ export default function LiveDisplay() {
   const [stripBox, setStripBox] = useState<{ w: number; h: number } | null>(null)
   const [boomerangUploading, setBoomerangUploading] = useState(false)
   const [boomerangShareUrl, setBoomerangShareUrl] = useState<string | null>(null)
+
+  // ── Per-frame boomerang clips (guided flow) — slot-indexed ping-pong videos ──
+  const [frameBoomerangs, setFrameBoomerangs] = useState<Record<number, { url: string; reversedUrl: string | null }>>({})
+  // ── Flying photo animation: captured photo falls from the live feed into its template slot ──
+  const [flyPhoto, setFlyPhoto] = useState<{ src: string; from: { left: number; top: number; width: number; height: number }; to: { left: number; top: number; width: number; height: number } } | null>(null)
+  const [flyLanded, setFlyLanded] = useState(false)
+  // ── FINAL stage: letterboxed box for the boomerang strip (template with videos) ──
+  const [finalStripBox, setFinalStripBox] = useState<{ w: number; h: number } | null>(null)
 
   // ── Print options state (media size + copies; remembered per template) ──
   const [showPrintOptions, setShowPrintOptions] = useState(false)
@@ -428,6 +483,17 @@ export default function LiveDisplay() {
   const slotAnimRef = useRef<number>(0)
   const stripStageAreaRef = useRef<HTMLDivElement>(null)
   const guidedBoomerangStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // ── Two-panel capture layout: big live feed on the right (2/3 of the screen) ──
+  const liveFeedAreaRef = useRef<HTMLDivElement>(null)
+  const liveFeedCanvasRef = useRef<HTMLCanvasElement>(null)
+  // ── Per-frame boomerang clip object URLs (slot-indexed) ──
+  const frameClipUrlsRef = useRef<Record<number, { url: string; reversedUrl: string | null }>>({})
+  // Currently-running per-frame recorder (stopped on capture cancel)
+  const activeFrameClipRecorderRef = useRef<{ stop: () => Promise<Blob | null> } | null>(null)
+  // ── FINAL stage boomerang strip letterbox area ──
+  const finalBoomerangStageRef = useRef<HTMLDivElement>(null)
+  // ── True while a captured photo is mid-"fall" into its slot (not yet landed) ──
+  const flyPendingRef = useRef(false)
 
   // ── Keep refs in sync ──
   useEffect(() => { cameraActiveRef.current = cameraActive }, [cameraActive])
@@ -1300,6 +1366,23 @@ export default function LiveDisplay() {
         }
 
         setCompositeImage(finalImage)
+
+        // Best-effort: replace the stored digital copy with the FINAL image
+        // (the one with the QR code baked in) so guests scanning the QR see
+        // exactly what was printed — photostrip WITH the QR code.
+        ;(async () => {
+          try {
+            const jpegFinal = await toJpegDataUrl(finalImage, 0.92)
+            await fetch(`/api/photo-shares/${encodeURIComponent(payload.token)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ photoDataUrl: jpegFinal }),
+            })
+          } catch {
+            /* best effort — the clean copy remains if the update fails */
+          }
+        })()
+
         toast.success('QR code added — guests can scan to save their digital copy', { duration: 4000 })
         return finalImage
       } catch (err: any) {
@@ -1605,6 +1688,9 @@ export default function LiveDisplay() {
             ? `Hi ${activeSession.guestName}! Here is your photo from the UMak CSOA Photobooth. Enjoy your memory!`
             : 'Here is your photo from the UMak CSOA Photobooth! Enjoy your memory!',
           photoDataUrl: photoData,
+          // Include the boomerang video link (renders as a "View your video"
+          // button in the branded email) whenever it has been uploaded.
+          videoUrl: boomerangShareUrl ?? undefined,
           templateName: selectedTemplate?.name,
           sessionId: activeSession?.id,
         }),
@@ -1625,7 +1711,7 @@ export default function LiveDisplay() {
     } finally {
       setSendingEmail(false)
     }
-  }, [compositeImage, selectedTemplate, activeSession?.id])
+  }, [compositeImage, selectedTemplate, activeSession?.id, boomerangShareUrl])
 
   // ── Copy digital-copy link ──
   const copyShareLink = useCallback(async () => {
@@ -2038,6 +2124,32 @@ export default function LiveDisplay() {
     return () => ro.disconnect()
   }, [guidedStage, stripImgDims])
 
+  // ── Letterbox the FINAL-stage boomerang strip inside its column ──
+  useEffect(() => {
+    const el = finalBoomerangStageRef.current
+    if (!el) {
+      setFinalStripBox(null)
+      return
+    }
+    const update = () => {
+      const cw = el.clientWidth
+      const ch = el.clientHeight
+      if (cw <= 0 || ch <= 0) return
+      const aspect = stripImgDims.w / Math.max(1, stripImgDims.h)
+      let w = ch * aspect
+      let h = ch
+      if (w > cw) {
+        w = cw
+        h = cw / aspect
+      }
+      setFinalStripBox({ w: Math.max(40, Math.floor(w)), h: Math.max(40, Math.floor(h)) })
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [guidedStage, stripImgDims])
+
   // ── Pixel dimensions for the live slot canvas (matches the slot aspect) ──
   const slotCanvasPixelSize = useMemo(() => {
     if (!activeSlotPh) return { w: 320, h: 240 }
@@ -2049,9 +2161,9 @@ export default function LiveDisplay() {
     return { w, h }
   }, [activeSlotPh, stripImgDims])
 
-  // ── Draw the composed live camera feed into the active slot canvas ──
-  const drawSlotLive = useCallback(() => {
-    const canvas = slotCanvasRef.current
+  // ── Draw the composed live camera feed into a target canvas ──
+  // (the small in-slot preview AND the big right-panel live feed)
+  const drawLiveInto = useCallback((canvas: HTMLCanvasElement | null) => {
     if (!canvas) return
     const ctx = canvas.getContext('2d')
     if (!ctx) return
@@ -2077,6 +2189,11 @@ export default function LiveDisplay() {
       ctx.fillRect(0, 0, cw, ch)
     }
   }, [])
+
+  const drawSlotLive = useCallback(() => {
+    drawLiveInto(slotCanvasRef.current)
+    drawLiveInto(liveFeedCanvasRef.current)
+  }, [drawLiveInto])
 
   // ── Slot live-feed render loop (CAPTURING + START_COUNTDOWN only) ──
   useEffect(() => {
@@ -2155,10 +2272,11 @@ export default function LiveDisplay() {
         const url = URL.createObjectURL(blob)
         setBoomerangUrl(url)
         setRecordingBoomerang(false)
-        // Ping-pong reversed copy (best effort — falls back to forward loop)
+        // Ping-pong reversed copy (best effort — falls back to forward loop).
+        // Reduced width/fps so the reversal of a ~12s clip finishes quickly.
         const recordingToken = boomerangTokenRef.current
         setBoomerangReversing(true)
-        createReversedClipUrl(url)
+        createReversedClipUrl(url, { maxWidth: 360, fps: 16 })
           .then((reversed) => {
             if (boomerangDiscardRef.current || recordingToken !== boomerangTokenRef.current) {
               if (reversed) URL.revokeObjectURL(reversed.url)
@@ -2206,6 +2324,9 @@ export default function LiveDisplay() {
     guidedCaptureCancelledRef.current = true
     pressGuidedCapture()
     stopGuidedBoomerangRecording()
+    // Stop the in-flight per-frame clip recorder (its blob is discarded)
+    try { activeFrameClipRecorderRef.current?.stop() } catch { /* ignore */ }
+    activeFrameClipRecorderRef.current = null
     setFrameCountdown(null)
     setActiveSlotIdx(null)
     guidedCaptureStartedRef.current = false
@@ -2217,6 +2338,12 @@ export default function LiveDisplay() {
   //    the guided FINAL stage uses emailStatic/emailBoomerang instead) ──
   const generateGuidedComposite = useCallback(async () => {
     if (!selectedTemplate) return
+    // Wait for any in-flight photo "fall" animation to land so every slot
+    // is actually filled before building the composite (bounded wait).
+    const deadline = Date.now() + 3000
+    while (flyPendingRef.current && Date.now() < deadline) {
+      await sleepMs(100)
+    }
     const photos = guidedPhotosRef.current.filter((p): p is string => !!p)
     try {
       const cleanDataUrl = await buildComposite({
@@ -2247,6 +2374,139 @@ export default function LiveDisplay() {
     }
   }, [selectedTemplate, createShareWithQr, handlePrint])
 
+  // ── Per-frame boomerang clip recorder ─────────────────────────────────
+  // Records a short clip around a single frame's countdown + capture so the
+  // FINAL screen can play a ping-pong video INSIDE each template slot.
+  // Uses its own MediaRecorder + chunks (independent from the whole-session
+  // boomerang recorder that shares mediaRecorderRef/recordedChunksRef).
+  const startFrameClipRecorder = useCallback((): { stop: () => Promise<Blob | null> } => {
+    let mirrorLoop: { stream: MediaStream; stop: () => void } | null = null
+    let sourceStream: MediaStream | null = null
+    try {
+      if (isVirtualBgActiveRef.current && canvasRef.current) {
+        // Virtual background active — the composite canvas already has the
+        // background + mirror flip baked in.
+        sourceStream = canvasRef.current.captureStream(30)
+      } else if (videoRef.current && videoRef.current.readyState >= 2) {
+        mirrorLoop = createMirrorCanvasStream(videoRef.current, {
+          mirrored: mirrorVideoRef.current,
+          fps: 30,
+        })
+        sourceStream = mirrorLoop?.stream ?? null
+      }
+      if (!sourceStream) {
+        return { stop: async () => null }
+      }
+
+      const recorder = new MediaRecorder(sourceStream, { mimeType: 'video/webm;codecs=vp8' })
+      const chunks: Blob[] = []
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data)
+      }
+      recorder.start(500) // timeslice keeps chunks flowing on long frames
+      // Safety cap: a single frame clip never exceeds ~10s (long manual waits)
+      const safetyStop = setTimeout(() => {
+        try { if (recorder.state === 'recording') recorder.stop() } catch { /* ignore */ }
+      }, 10000)
+
+      return {
+        stop: () =>
+          new Promise<Blob | null>((resolve) => {
+            const finish = () => {
+              clearTimeout(safetyStop)
+              try { mirrorLoop?.stop() } catch { /* ignore */ }
+              const blob = new Blob(chunks, { type: 'video/webm' })
+              resolve(blob.size > 0 ? blob : null)
+            }
+            if (recorder.state === 'inactive') {
+              finish()
+              return
+            }
+            recorder.onstop = finish
+            try { recorder.stop() } catch { finish() }
+          }),
+      }
+    } catch {
+      try { mirrorLoop?.stop() } catch { /* ignore */ }
+      return { stop: async () => null }
+    }
+  }, [])
+
+  // ── Store a finished per-frame clip (best-effort reversed copy) ──
+  const storeFrameClip = useCallback((idx: number, blob: Blob) => {
+    const url = URL.createObjectURL(blob)
+    const entry: { url: string; reversedUrl: string | null } = { url, reversedUrl: null }
+    frameClipUrlsRef.current[idx] = entry
+    setFrameBoomerangs({ ...frameClipUrlsRef.current })
+    // Ping-pong reversed copy (best effort — the slot falls back to forward loop)
+    createReversedClipUrl(url, { maxWidth: 360, fps: 16 })
+      .then((reversed) => {
+        entry.reversedUrl = reversed?.url ?? null
+        setFrameBoomerangs({ ...frameClipUrlsRef.current })
+      })
+      .catch(() => {
+        /* keep the forward loop */
+      })
+  }, [])
+
+  // ── Drop per-frame clips for the given slots (used on retakes) ──
+  const clearFrameClipsFor = useCallback((slots: number[]) => {
+    for (const idx of slots) {
+      const old = frameClipUrlsRef.current[idx]
+      if (old) {
+        try { URL.revokeObjectURL(old.url) } catch { /* ignore */ }
+        if (old.reversedUrl) {
+          try { URL.revokeObjectURL(old.reversedUrl) } catch { /* ignore */ }
+        }
+        delete frameClipUrlsRef.current[idx]
+      }
+    }
+    setFrameBoomerangs({ ...frameClipUrlsRef.current })
+  }, [])
+
+  // ── Flying-photo animation: the captured photo "falls" from the big live ──
+  //    feed on the right into its template placeholder on the left. Falls back ──
+  //    to the instant swap when geometry is unavailable. ──
+  const animatePhotoIntoSlot = useCallback(
+    (idx: number, dataUrl: string) => {
+      const fromEl = liveFeedAreaRef.current
+      const slotEl = stripStageAreaRef.current?.querySelector<HTMLElement>(`[data-slot="${idx}"]`)
+      if (!fromEl || !slotEl || typeof window === 'undefined') {
+        setSlotPhoto(idx, dataUrl)
+        setSlotFlash(true)
+        setTimeout(() => setSlotFlash(false), 350)
+        return
+      }
+      const from = fromEl.getBoundingClientRect()
+      const to = slotEl.getBoundingClientRect()
+      if (from.width < 2 || to.width < 2) {
+        setSlotPhoto(idx, dataUrl)
+        setSlotFlash(true)
+        setTimeout(() => setSlotFlash(false), 350)
+        return
+      }
+      setFlyLanded(false)
+      setFlyPhoto({
+        src: dataUrl,
+        from: { left: from.left, top: from.top, width: from.width, height: from.height },
+        to: { left: to.left, top: to.top, width: to.width, height: to.height },
+      })
+      flyPendingRef.current = true
+      // Trigger the transition on the next paint
+      setTimeout(() => setFlyLanded(true), 40)
+      // Land: fill the slot for real + flash + clear the flying overlay
+      setTimeout(() => {
+        setSlotPhoto(idx, dataUrl)
+        setSlotFlash(true)
+        setTimeout(() => setSlotFlash(false), 350)
+        setFlyPhoto(null)
+        setFlyLanded(false)
+        flyPendingRef.current = false
+      }, 820)
+    },
+    [setSlotPhoto]
+  )
+
   // ── The guided capture sequence (auto timer or manual button per frame) ──
   const runGuidedCapture = useCallback(async (slots: number[]) => {
     if (!selectedTemplate || slots.length === 0) {
@@ -2262,12 +2522,17 @@ export default function LiveDisplay() {
     setFrameNumber(0)
     setActiveSlotIdx(slots[0])
     startGuidedBoomerangRecording()
+    // Retaken slots get fresh per-frame boomerang clips
+    clearFrameClipsFor(slots)
 
     for (let i = 0; i < slots.length; i++) {
       const idx = slots[i]
       if (guidedCaptureCancelledRef.current) break
       setActiveSlotIdx(idx)
       setFrameNumber(i + 1)
+      // Per-frame boomerang clip (records this frame's countdown + capture)
+      const frameClipRecorder = startFrameClipRecorder()
+      activeFrameClipRecorderRef.current = frameClipRecorder
 
       if (isAuto) {
         // Per-frame countdown (template.captureDelay) shown on the active slot
@@ -2287,13 +2552,24 @@ export default function LiveDisplay() {
 
       const dataUrl = captureSinglePhoto()
       if (dataUrl) {
-        setSlotFlash(true)
-        setTimeout(() => setSlotFlash(false), 350)
-        setSlotPhoto(idx, dataUrl)
+        // The photo visibly "falls" from the live feed into its template slot
+        animatePhotoIntoSlot(idx, dataUrl)
         toast.success(`Frame ${i + 1}/${slots.length} captured!`, { duration: 1200 })
       } else {
         toast.error(`Frame ${i + 1}: camera not ready — frame skipped`)
       }
+
+      // Stop this frame's clip a beat AFTER the capture so the pose is in it
+      const clipStopDelay = dataUrl ? 700 : 100
+      setTimeout(() => {
+        frameClipRecorder.stop().then((blob) => {
+          if (blob && !guidedCaptureCancelledRef.current) {
+            storeFrameClip(idx, blob)
+          } else if (blob) {
+            try { URL.revokeObjectURL(URL.createObjectURL(blob)) } catch { /* ignore */ }
+          }
+        })
+      }, clipStopDelay)
 
       // Brief settle pause between frames
       if (i < slots.length - 1) {
@@ -2314,7 +2590,7 @@ export default function LiveDisplay() {
     // Give the recorder a beat to flush the final chunks before preview
     await sleepMs(250)
     await generateGuidedComposite()
-  }, [selectedTemplate, captureSinglePhoto, setSlotPhoto, startGuidedBoomerangRecording, stopGuidedBoomerangRecording, generateGuidedComposite])
+  }, [selectedTemplate, captureSinglePhoto, setSlotPhoto, startGuidedBoomerangRecording, stopGuidedBoomerangRecording, generateGuidedComposite, startFrameClipRecorder, storeFrameClip, clearFrameClipsFor, animatePhotoIntoSlot])
 
   // ── Kick off the capture sequence when entering the CAPTURING stage ──
   useEffect(() => {
@@ -2416,12 +2692,14 @@ export default function LiveDisplay() {
     setGuidedStage('CAPTURING')
   }, [activeSession?.id, retakePhotos])
 
-  // ── Boomerang email: upload the webm as a video share, then mail the link ──
-  const emailBoomerangToGuest = useCallback(async (email: string) => {
-    if (!boomerangBlob || !email) return
+  // ── Upload the boomerang webm as a video share (idempotent) ──
+  // Uploads once; afterwards the QR scan page + emails can reference it.
+  const uploadBoomerangShare = useCallback(async (): Promise<string | null> => {
+    if (boomerangShareUrl) return boomerangShareUrl
+    if (!boomerangBlob) return null
     setBoomerangUploading(true)
     try {
-      // 1. Upload the boomerang webm (25 MB API limit; 12s 480p is 1-4 MB)
+      // Upload the boomerang webm (25 MB API limit; 12s 480p is 1-4 MB)
       const videoDataUrl = await blobToDataUrl(boomerangBlob)
       const res = await fetch('/api/photo-shares', {
         method: 'POST',
@@ -2434,6 +2712,41 @@ export default function LiveDisplay() {
         throw new Error(payload?.error || 'Boomerang upload failed')
       }
       setBoomerangShareUrl(payload.shareUrl)
+      return payload.shareUrl as string
+    } catch (err: any) {
+      toast.error(`Boomerang upload failed: ${err?.message || 'unknown error'}`, { duration: 5000 })
+      return null
+    } finally {
+      setBoomerangUploading(false)
+    }
+  }, [boomerangBlob, boomerangShareUrl, activeSession?.id])
+
+  // ── Auto-upload the boomerang when the FINAL stage is reached so the QR ──
+  //    scan page always includes the boomerang (guests scan after finishing). ──
+  useEffect(() => {
+    if (guidedStage !== 'FINAL') return
+    if (!boomerangBlob || boomerangShareUrl || boomerangUploading) return
+    let cancelled = false
+    ;(async () => {
+      const url = await uploadBoomerangShare()
+      if (!cancelled && url) {
+        toast.success('Boomerang uploaded — the QR scan page now includes it', { duration: 2500 })
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [guidedStage, boomerangBlob, boomerangShareUrl, boomerangUploading, uploadBoomerangShare])
+
+  // ── Boomerang email: ensure the webm is uploaded, then mail the link ──
+  const emailBoomerangToGuest = useCallback(async (email: string) => {
+    if (!boomerangBlob || !email) return
+    setBoomerangUploading(true)
+    try {
+      // 1. Ensure the boomerang webm is uploaded as a video share
+      //    (uploadBoomerangShare is idempotent — reuses an existing upload)
+      const shareUrl = await uploadBoomerangShare()
+      if (!shareUrl) throw new Error('Boomerang upload failed')
 
       // 2. Email the share link to the guest (mailer renders links as buttons)
       const mailRes = await fetch('/api/email/send', {
@@ -2445,8 +2758,9 @@ export default function LiveDisplay() {
           message:
             (activeSession?.guestName ? `Hi ${activeSession.guestName}! ` : '') +
             'Here is your boomerang video from the UMak CSOA Photobooth. ' +
-            `Download it here: ${payload.shareUrl}`,
+            `Download it here: ${shareUrl}`,
           photoDataUrl: compositeImage ?? '',
+          videoUrl: shareUrl,
           templateName: selectedTemplate?.name,
           sessionId: activeSession?.id,
         }),
@@ -2467,7 +2781,7 @@ export default function LiveDisplay() {
     } finally {
       setBoomerangUploading(false)
     }
-  }, [boomerangBlob, activeSession, compositeImage, selectedTemplate?.name])
+  }, [boomerangBlob, activeSession, compositeImage, selectedTemplate?.name, boomerangShareUrl, boomerangUploading, uploadBoomerangShare])
 
   // ── 'Looks good!' → FINAL (+ honest auto-emails per template config) ──
   const enterFinalStage = useCallback(() => {
@@ -2523,6 +2837,7 @@ export default function LiveDisplay() {
           return (
             <div
               key={i}
+              data-slot={i}
               className="absolute overflow-hidden"
               style={{
                 left: `${ph.x}%`,
@@ -2587,6 +2902,75 @@ export default function LiveDisplay() {
       </div>
     )
   }
+
+  // ── FINAL stage: the template strip with a PING-PONG BOOMERANG VIDEO in ──
+  //    each photo slot (per-frame clips recorded during capture). The QR slot ──
+  //    renders the real digital-copy QR code. Falls back to the static photo ──
+  //    when a clip is unavailable. ──
+  const renderBoomerangStrip = (box: { w: number; h: number }) => (
+    <div
+      className="relative shadow-2xl overflow-hidden bg-stone-800 rounded-md ring-1 ring-purple-400/30"
+      style={{ width: box.w, height: box.h }}
+    >
+      {stripUrl ? (
+        <img
+          src={stripUrl}
+          alt={`${selectedTemplate?.name ?? 'Template'} photo strip design`}
+          className="absolute inset-0 w-full h-full object-contain"
+          draggable={false}
+        />
+      ) : (
+        <div className="absolute inset-0 bg-stone-800" />
+      )}
+      {photoPlaceholders.map((ph, i) => {
+        const clip = frameBoomerangs[i]
+        const photo = guidedPhotos[i]
+        return (
+          <div
+            key={i}
+            className="absolute overflow-hidden"
+            style={{
+              left: `${ph.x}%`,
+              top: `${ph.y}%`,
+              width: `${ph.width}%`,
+              height: `${ph.height}%`,
+              borderRadius: `${ph.borderRadius ?? 0}px`,
+              border: ph.type === 'qr' ? '2px solid rgba(45,212,191,0.7)' : '1px solid rgba(255,255,255,0.25)',
+            }}
+          >
+            {ph.type === 'qr' ? (
+              shareQrDataUrl ? (
+                <img
+                  src={shareQrDataUrl}
+                  alt="Digital copy QR code"
+                  className="absolute inset-0 w-full h-full object-contain bg-white"
+                  draggable={false}
+                />
+              ) : (
+                <span className="w-full h-full flex flex-col items-center justify-center text-white/70 gap-0.5">
+                  <QrCode className="size-4" />
+                  <span className="text-[9px] font-bold tracking-wide">QR</span>
+                </span>
+              )
+            ) : clip ? (
+              <FrameBoomerangVideo src={clip.url} reversedSrc={clip.reversedUrl} />
+            ) : photo ? (
+              <img
+                src={photo}
+                alt={`Captured frame ${i + 1}`}
+                className="absolute inset-0 w-full h-full object-cover"
+                draggable={false}
+              />
+            ) : (
+              <span className="w-full h-full flex items-center justify-center text-white/60 text-lg font-bold">
+                {i + 1}
+              </span>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
 
   return (
     <div ref={containerRef} className="absolute inset-0 flex flex-col bg-black">
@@ -2872,82 +3256,143 @@ export default function LiveDisplay() {
               </div>
             )}
 
-            {/* ── Stage 3: START_COUNTDOWN — big countdown before capture ── */}
+            {/* ── Stage 3: START_COUNTDOWN — template preview left, live feed right ── */}
             {guidedStage === 'START_COUNTDOWN' && selectedTemplate && (
-              <div className="flex-1 min-h-0 flex flex-col items-center">
-                <div className="shrink-0 w-full flex items-center justify-center pt-2 px-3">
-                  <div className="rounded-full bg-black/70 border border-white/15 px-4 py-1.5 flex items-center gap-2">
-                    <Clapperboard className="size-3.5 text-emerald-400" />
-                    <span className="text-sm font-semibold text-white">Get ready — photoshoot starting</span>
+              <div className="flex-1 min-h-0 w-full flex flex-col lg:flex-row gap-3 p-3 md:p-4">
+                {/* LEFT: template preview panel (~1/3) */}
+                <div className="w-full lg:w-1/3 xl:w-[30%] h-48 lg:h-auto min-h-0 flex flex-col rounded-xl border border-white/10 bg-stone-900/80 p-2">
+                  <p className="text-[11px] font-semibold text-white flex items-center gap-1.5 px-1 pb-1 shrink-0">
+                    <LayoutTemplate className="size-3.5 text-emerald-400" />
+                    Template preview
+                  </p>
+                  <div ref={stripStageAreaRef} className="relative flex-1 min-h-0 w-full flex items-center justify-center">
+                    {renderGuidedStrip({ live: true })}
                   </div>
                 </div>
-                <div ref={stripStageAreaRef} className="relative flex-1 min-h-0 w-full flex items-center justify-center p-3 md:p-5">
-                  {renderGuidedStrip({ live: true })}
-                  {startCountdownRemaining !== null && startCountdownRemaining > 0 && (
-                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
-                      <div className="size-28 md:size-40 rounded-full bg-black/70 backdrop-blur-sm border-4 border-white/40 flex items-center justify-center">
-                        <span className="text-6xl md:text-8xl font-black text-white tabular-nums">
-                          {startCountdownRemaining}
-                        </span>
-                      </div>
+
+                {/* RIGHT: big live camera feed (~2/3) with the get-ready countdown */}
+                <div className="flex-1 min-h-0 flex flex-col gap-2">
+                  <div className="shrink-0 flex items-center justify-center">
+                    <div className="rounded-full bg-black/70 border border-white/15 px-4 py-1.5 flex items-center gap-2">
+                      <Clapperboard className="size-3.5 text-emerald-400" />
+                      <span className="text-sm font-semibold text-white">Get ready — photoshoot starting</span>
                     </div>
-                  )}
-                </div>
-                <div className="shrink-0 pb-3">
-                  <p className="text-xs text-stone-400">Smile! The capture will start automatically.</p>
+                  </div>
+                  <div
+                    ref={liveFeedAreaRef}
+                    className="relative flex-1 min-h-0 rounded-xl overflow-hidden bg-black ring-1 ring-white/10"
+                  >
+                    <canvas
+                      ref={liveFeedCanvasRef}
+                      width={960}
+                      height={540}
+                      className="absolute inset-0 w-full h-full object-cover"
+                    />
+                    {startCountdownRemaining !== null && startCountdownRemaining > 0 && (
+                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
+                        <div className="size-28 md:size-40 rounded-full bg-black/70 backdrop-blur-sm border-4 border-white/40 flex items-center justify-center">
+                          <span className="text-6xl md:text-8xl font-black text-white tabular-nums">
+                            {startCountdownRemaining}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-stone-400 text-center shrink-0">
+                    Smile! The capture will start automatically.
+                  </p>
                 </div>
               </div>
             )}
 
-            {/* ── Stage 4: CAPTURING — the strip fills up frame by frame ── */}
+            {/* ── Stage 4: CAPTURING — template preview left, live feed right (~2/3).
+                Each captured photo animates and "falls" into its template slot. ── */}
             {guidedStage === 'CAPTURING' && selectedTemplate && (
-              <div className="flex-1 min-h-0 flex flex-col items-center">
-                <div className="shrink-0 w-full flex items-center justify-center gap-2 pt-2 px-3">
-                  <div className="rounded-full bg-black/70 border border-white/15 px-4 py-1.5 flex items-center gap-2">
-                    <Frame className="size-3.5 text-emerald-400" />
-                    <span className="text-sm font-semibold text-white tabular-nums">
-                      Frame {Math.max(1, frameNumber)} / {frameTotal}
-                    </span>
-                    <span className="text-[10px] text-stone-400 uppercase tracking-wide">
-                      {selectedTemplate.captureMode === 'auto' ? 'Auto' : 'Manual'}
-                    </span>
+              <div className="flex-1 min-h-0 w-full flex flex-col lg:flex-row gap-3 p-3 md:p-4">
+                {/* LEFT: template preview panel (~1/3) — captured photos land here */}
+                <div className="w-full lg:w-1/3 xl:w-[30%] h-48 lg:h-auto min-h-0 flex flex-col rounded-xl border border-white/10 bg-stone-900/80 p-2">
+                  <p className="text-[11px] font-semibold text-white flex items-center gap-1.5 px-1 pb-1 shrink-0">
+                    <LayoutTemplate className="size-3.5 text-emerald-400" />
+                    Template preview
+                  </p>
+                  <div ref={stripStageAreaRef} className="relative flex-1 min-h-0 w-full flex items-center justify-center">
+                    {renderGuidedStrip({ live: true })}
                   </div>
                 </div>
-                <div ref={stripStageAreaRef} className="flex-1 min-h-0 w-full flex items-center justify-center p-3 md:p-5">
-                  {renderGuidedStrip({ live: true })}
-                </div>
-                <div className="shrink-0 w-full px-4 pb-4 pt-1 flex flex-col items-center gap-2 bg-gradient-to-t from-black/60 to-transparent">
-                  <div className="flex items-center gap-4">
-                    {selectedTemplate.captureMode === 'auto' ? (
-                      <button
-                        onClick={cancelGuidedCapture}
-                        className="size-14 rounded-full bg-red-600 border-4 border-red-400 hover:border-red-300 transition-all duration-150 active:scale-95 shadow-xl shadow-red-900/40 flex items-center justify-center"
-                        aria-label="Cancel capture"
-                      >
-                        <Ban className="size-6 text-white" />
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          onClick={pressGuidedCapture}
-                          className="size-16 rounded-full bg-white border-4 border-white/60 hover:border-white transition-all duration-150 active:scale-95 shadow-xl shadow-white/20"
-                          aria-label="Capture frame now"
-                        />
+
+                {/* RIGHT: big live camera feed (~2/3) while taking pictures */}
+                <div className="flex-1 min-h-0 flex flex-col gap-2">
+                  <div className="shrink-0 flex items-center justify-center">
+                    <div className="rounded-full bg-black/70 border border-white/15 px-4 py-1.5 flex items-center gap-2">
+                      <Frame className="size-3.5 text-emerald-400" />
+                      <span className="text-sm font-semibold text-white tabular-nums">
+                        Frame {Math.max(1, frameNumber)} / {frameTotal}
+                      </span>
+                      <span className="text-[10px] text-stone-400 uppercase tracking-wide">
+                        {selectedTemplate.captureMode === 'auto' ? 'Auto' : 'Manual'}
+                      </span>
+                      {recordingBoomerang && (
+                        <span className="flex items-center gap-1 text-[10px] text-red-400 font-bold uppercase">
+                          <span className="size-1.5 rounded-full bg-red-500 animate-pulse" />
+                          REC
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div
+                    ref={liveFeedAreaRef}
+                    className="relative flex-1 min-h-0 rounded-xl overflow-hidden bg-black ring-1 ring-white/10"
+                  >
+                    <canvas
+                      ref={liveFeedCanvasRef}
+                      width={960}
+                      height={540}
+                      className="absolute inset-0 w-full h-full object-cover"
+                    />
+                    {frameCountdown !== null && (
+                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                        <div className="size-28 md:size-40 rounded-full bg-black/70 backdrop-blur-sm border-4 border-white/50 flex items-center justify-center">
+                          <span className="text-6xl md:text-8xl font-black text-white tabular-nums">
+                            {frameCountdown}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                    {slotFlash && <span className="absolute inset-0 bg-white" />}
+                  </div>
+                  <div className="shrink-0 flex flex-col items-center gap-2">
+                    <div className="flex items-center gap-4">
+                      {selectedTemplate.captureMode === 'auto' ? (
                         <button
                           onClick={cancelGuidedCapture}
-                          className="size-12 rounded-full bg-red-600/80 border-2 border-red-400 hover:border-red-300 flex items-center justify-center"
+                          className="size-14 rounded-full bg-red-600 border-4 border-red-400 hover:border-red-300 transition-all duration-150 active:scale-95 shadow-xl shadow-red-900/40 flex items-center justify-center"
                           aria-label="Cancel capture"
                         >
-                          <Ban className="size-5 text-white" />
+                          <Ban className="size-6 text-white" />
                         </button>
-                      </>
-                    )}
+                      ) : (
+                        <>
+                          <button
+                            onClick={pressGuidedCapture}
+                            className="size-16 rounded-full bg-white border-4 border-white/60 hover:border-white transition-all duration-150 active:scale-95 shadow-xl shadow-white/20"
+                            aria-label="Capture frame now"
+                          />
+                          <button
+                            onClick={cancelGuidedCapture}
+                            className="size-12 rounded-full bg-red-600/80 border-2 border-red-400 hover:border-red-300 flex items-center justify-center"
+                            aria-label="Cancel capture"
+                          >
+                            <Ban className="size-5 text-white" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-stone-400">
+                      {selectedTemplate.captureMode === 'auto'
+                        ? 'Automatic capture — hold your pose!'
+                        : 'Press the white button to take each frame'}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-stone-400">
-                    {selectedTemplate.captureMode === 'auto'
-                      ? 'Automatic capture — hold your pose!'
-                      : 'Press the white button to take each frame'}
-                  </p>
                 </div>
               </div>
             )}
@@ -3068,14 +3513,25 @@ export default function LiveDisplay() {
                       </Button>
                     </div>
 
-                    {/* 2. Boomerang (ping-pong loop) */}
+                    {/* 2. Boomerang strip — the TEMPLATE with a ping-pong video
+                          recorded per frame inside each photo slot (the QR slot
+                          shows the real digital-copy QR). The full-session
+                          boomerang video below is the download/email source. */}
                     <div className="rounded-xl border border-white/10 bg-stone-900 p-4 flex flex-col items-center gap-3">
                       <p className="text-xs font-semibold text-white flex items-center gap-1.5">
                         <Video className="size-3.5 text-purple-400" />
-                        Boomerang
+                        Boomerang strip
                       </p>
+                      <div
+                        ref={finalBoomerangStageRef}
+                        className="relative w-full h-[38vh] min-h-[220px] flex items-center justify-center"
+                      >
+                        {finalStripBox && renderBoomerangStrip(finalStripBox)}
+                      </div>
+
+                      {/* Full-session boomerang video (ping-pong when reversed) */}
                       {boomerangUrl ? (
-                        <div className="relative w-full bg-black rounded-lg overflow-hidden flex items-center justify-center min-h-[160px]">
+                        <div className="relative w-full max-w-[180px] bg-black rounded-lg overflow-hidden flex items-center justify-center">
                           <video
                             ref={pingPongVideoARef}
                             src={boomerangUrl}
@@ -3083,7 +3539,7 @@ export default function LiveDisplay() {
                             loop={!boomerangReversedUrl}
                             muted
                             playsInline
-                            className="max-h-[38vh] w-auto"
+                            className="max-h-28 w-auto"
                           />
                           {boomerangReversedUrl && (
                             <video
@@ -3096,17 +3552,13 @@ export default function LiveDisplay() {
                             />
                           )}
                         </div>
+                      ) : recordingBoomerang ? (
+                        <p className="text-[11px] text-stone-400 flex items-center gap-1.5">
+                          <Loader2 className="size-3 animate-spin" />
+                          Finishing boomerang...
+                        </p>
                       ) : (
-                        <div className="h-[38vh] w-full flex flex-col items-center justify-center gap-2 text-stone-500">
-                          {recordingBoomerang ? (
-                            <>
-                              <Loader2 className="size-5 animate-spin" />
-                              <span className="text-xs">Finishing boomerang...</span>
-                            </>
-                          ) : (
-                            <span className="text-xs">No boomerang recorded for this session</span>
-                          )}
-                        </div>
+                        <span className="text-[11px] text-stone-500">No full-session boomerang recorded</span>
                       )}
                       <Button
                         size="sm"
@@ -3120,7 +3572,7 @@ export default function LiveDisplay() {
                       {boomerangUploading && (
                         <p className="text-[11px] text-stone-400 flex items-center gap-1.5">
                           <Loader2 className="size-3 animate-spin" />
-                          Preparing boomerang email...
+                          Uploading boomerang...
                         </p>
                       )}
                       {!boomerangUploading && boomerangShareUrl && (
@@ -3301,6 +3753,28 @@ export default function LiveDisplay() {
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* ── Flying photo: a captured frame animates from the big live feed
+                  (right) into its template placeholder (left) as it "falls" in ── */}
+            {flyPhoto && (
+              <img
+                src={flyPhoto.src}
+                alt="Captured frame flying into the template"
+                draggable={false}
+                className="fixed z-50 rounded-md shadow-2xl pointer-events-none object-cover ring-2 ring-white/70"
+                style={{
+                  left: flyLanded ? flyPhoto.to.left : flyPhoto.from.left,
+                  top: flyLanded ? flyPhoto.to.top : flyPhoto.from.top,
+                  width: flyLanded ? flyPhoto.to.width : flyPhoto.from.width,
+                  height: flyLanded ? flyPhoto.to.height : flyPhoto.from.height,
+                  transition:
+                    'left 750ms cubic-bezier(0.3, 0.6, 0.4, 1), ' +
+                    'top 750ms cubic-bezier(0.45, 0.05, 0.75, 0.6), ' +
+                    'width 750ms cubic-bezier(0.3, 0.6, 0.4, 1), ' +
+                    'height 750ms cubic-bezier(0.3, 0.6, 0.4, 1)',
+                }}
+              />
             )}
 
             {/* Camera warming-up overlay for guided stages (after template select) */}
