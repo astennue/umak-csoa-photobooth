@@ -34,6 +34,8 @@ export async function GET(request: NextRequest) {
     const galleryWhere: any = {};
     if (effectiveOrgId) galleryWhere.event = { organizationId: effectiveOrgId };
     if (queryEventId) galleryWhere.eventId = queryEventId;
+    // Soft-deleted photos are not counted as active gallery content
+    galleryWhere.deletedAt = null;
 
     const deviceWhere: any = {};
     if (effectiveOrgId) deviceWhere.event = { organizationId: effectiveOrgId };

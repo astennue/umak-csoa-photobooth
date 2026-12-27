@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse, paginateRequest, getSearchParams } from '@/lib/api-utils';
-import { getAuthContext, canAccessOrg, getOrgScope } from '@/lib/auth';
+import { getAuthContext, canAccessOrg, getOrgScope, isSuperAdmin } from '@/lib/auth';
 import { randomUUID } from 'crypto';
 
 /**
@@ -74,9 +74,20 @@ export async function GET(request: NextRequest) {
     const includePrivate =
       searchParams.get('includePrivate') === 'true' && !!ctx.userId;
 
+    // Soft-deleted photos are hidden from everyone EXCEPT the SUPER_ADMIN,
+    // who keeps a permanent log of every picture ever taken. Only the
+    // SUPER_ADMIN may request includeDeleted=true.
+    const includeDeleted =
+      searchParams.get('includeDeleted') === 'true' && !!ctx.userId && isSuperAdmin(ctx);
+
     const where: any = {};
     if (eventId) where.eventId = eventId;
     if (sessionId) where.sessionId = sessionId;
+
+    // Hide soft-deleted photos unless the SUPER_ADMIN explicitly asked for them
+    if (!includeDeleted) {
+      where.deletedAt = null;
+    }
 
     // Visibility: only authenticated staff with includePrivate=true can see private photos
     if (!includePrivate) {

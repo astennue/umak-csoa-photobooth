@@ -145,6 +145,8 @@ model Gallery {
   caption      String?
   isPublic     Boolean  @default(true)
   isFavorite   Boolean  @default(false)
+  deletedAt    DateTime? // Soft-delete timestamp — NULL = active. Photos are NEVER hard-deleted; SUPER_ADMIN retains all for permanent log.
+  deletedBy    String?  // Email/name of the staff who soft-deleted the photo (audit trail)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

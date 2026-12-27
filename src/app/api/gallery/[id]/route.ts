@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse } from '@/lib/api-utils';
-import { getAuthContext, canAccessOrg, isFacilitator } from '@/lib/auth';
+import { getAuthContext, canAccessOrg, isSuperAdmin } from '@/lib/auth';
 
 export async function GET(
   request: NextRequest,
@@ -23,6 +23,11 @@ export async function GET(
     });
 
     if (!item) {
+      return errorResponse('Gallery item not found', 404);
+    }
+
+    // Soft-deleted photos are only visible to the SUPER_ADMIN (permanent log)
+    if (item.deletedAt && !isSuperAdmin(ctx)) {
       return errorResponse('Gallery item not found', 404);
     }
 
@@ -63,7 +68,23 @@ export async function PUT(
     }
 
     const body = await request.json();
-    const { caption, isPublic, isFavorite } = body;
+    const { caption, isPublic, isFavorite, restore } = body;
+
+    // Restore (undo soft-delete) — SUPER_ADMIN only
+    if (restore === true) {
+      if (!isSuperAdmin(ctx)) {
+        return errorResponse('Only the super admin can restore deleted photos', 403);
+      }
+      const restored = await db.gallery.update({
+        where: { id },
+        data: { deletedAt: null, deletedBy: null },
+        include: {
+          event: { select: { id: true, name: true } },
+          gallerySession: { select: { id: true, guestName: true } },
+        },
+      });
+      return successResponse(restored);
+    }
 
     const item = await db.gallery.update({
       where: { id },
@@ -84,6 +105,11 @@ export async function PUT(
   }
 }
 
+// DELETE /api/gallery/[id] — Soft-delete the photo.
+// The image stays in storage and the row stays in the database so the
+// SUPER_ADMIN retains a permanent log of every picture. Admins and
+// facilitators hide the photo from their organization's gallery; only the
+// SUPER_ADMIN can see (and optionally restore) soft-deleted photos.
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -94,28 +120,35 @@ export async function DELETE(
       return errorResponse('Unauthorized', 401);
     }
 
-    // RBAC: FACILITATOR cannot delete gallery items
-    if (isFacilitator(ctx)) {
-      return errorResponse('Facilitators cannot delete photos', 403);
-    }
-
     const { id } = await params;
     const existing = await db.gallery.findUnique({
       where: { id },
-      include: { event: { select: { organizationId: true } } },
+      include: { event: { select: { organizationId: true, organization: { select: { id: true, name: true } } } } },
     });
 
     if (!existing) {
       return errorResponse('Gallery item not found', 404);
     }
 
-    // RBAC: ORG_ADMIN can only delete photos in their org
-    if (!canAccessOrg(ctx, existing.event.organizationId)) {
+    // RBAC: admins and facilitators can soft-delete photos in their org;
+    // SUPER_ADMIN can soft-delete any photo. Nothing is ever hard-deleted.
+    if (!isSuperAdmin(ctx) && !canAccessOrg(ctx, existing.event.organizationId)) {
       return errorResponse('You can only delete photos in your organization', 403);
     }
 
-    await db.gallery.delete({ where: { id } });
-    return successResponse({ deleted: true });
+    const item = await db.gallery.update({
+      where: { id },
+      data: {
+        deletedAt: new Date(),
+        deletedBy: ctx.userId || 'unknown',
+      },
+      include: {
+        event: { select: { id: true, name: true } },
+        gallerySession: { select: { id: true, guestName: true } },
+      },
+    });
+
+    return successResponse({ deleted: true, softDeleted: true, item });
   } catch (err: any) {
     return errorResponse(err.message, 500);
   }

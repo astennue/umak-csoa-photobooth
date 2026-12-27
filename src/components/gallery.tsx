@@ -17,6 +17,9 @@ import {
   Loader2,
   X,
   Eye,
+  Download,
+  Trash2,
+  RotateCcw,
 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -59,6 +62,8 @@ interface GalleryItem {
   caption: string | null
   isPublic: boolean
   isFavorite: boolean
+  deletedAt: string | null
+  deletedBy: string | null
   createdAt: string
   event: { id: string; name: string }
   gallerySession: { id: string; guestName: string } | null
@@ -170,6 +175,8 @@ export default function GalleryPage() {
   const [uploadOpen, setUploadOpen] = useState(false)
   const [detailOpen, setDetailOpen] = useState(false)
   const [selectedPhoto, setSelectedPhoto] = useState<GalleryItem | null>(null)
+  // SUPER_ADMIN-only view of soft-deleted photos (permanent log / oversight)
+  const [showDeleted, setShowDeleted] = useState(false)
 
   // Upload form state
   const [formEventId, setFormEventId] = useState('')
@@ -187,6 +194,8 @@ export default function GalleryPage() {
   const [isDragging, setIsDragging] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
+  const isSuperAdminRole = currentRole === 'SUPER_ADMIN'
+
   // Fetch gallery
   const {
     data: galleryData,
@@ -195,13 +204,14 @@ export default function GalleryPage() {
     error: galleryError,
     refetch: refetchGallery,
   } = useQuery({
-    queryKey: ['gallery', page, eventId, sessionId, currentRole, currentOrgId],
+    queryKey: ['gallery', page, eventId, sessionId, currentRole, currentOrgId, showDeleted],
     queryFn: async () => {
       const params = new URLSearchParams({ page: String(page), limit: '20', includePrivate: 'true' })
       if (eventId && eventId !== 'all') params.set('eventId', eventId)
       if (sessionId && sessionId !== 'all') params.set('sessionId', sessionId)
       if (currentRole) params.set('userRole', currentRole)
       if (currentOrgId) params.set('userOrgId', currentOrgId)
+      if (isSuperAdminRole && showDeleted) params.set('includeDeleted', 'true')
       const res = await fetch(`/api/gallery?${params}`)
       const json = await res.json()
       if (!json.success) throw new Error(json.error || 'Failed to fetch gallery')
@@ -318,6 +328,82 @@ export default function GalleryPage() {
     },
   })
 
+  // Soft-delete mutation — the photo is hidden from the org gallery but the
+  // SUPER_ADMIN retains it permanently for logging and oversight.
+  const deleteMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await fetch(`/api/gallery/${id}`, { method: 'DELETE' })
+      const json = await res.json()
+      if (!json.success) throw new Error(json.error || 'Failed to delete photo')
+      return json
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['gallery'] })
+      setDetailOpen(false)
+      toast.success('Photo deleted', {
+        description: 'The photo is hidden from the gallery. The super admin retains a permanent copy for oversight.',
+      })
+    },
+    onError: (err: Error) => {
+      toast.error('Error', { description: err.message })
+    },
+  })
+
+  // Restore mutation — SUPER_ADMIN only (undo soft-delete)
+  const restoreMutation = useMutation({
+    mutationFn: async (id: string) => {
+      const res = await fetch(`/api/gallery/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ restore: true }),
+      })
+      const json = await res.json()
+      if (!json.success) throw new Error(json.error || 'Failed to restore photo')
+      return json
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['gallery'] })
+      setDetailOpen(false)
+      toast.success('Photo restored', { description: 'The photo is visible in the gallery again.' })
+    },
+    onError: (err: Error) => {
+      toast.error('Error', { description: err.message })
+    },
+  })
+
+  // Download helper — works for both hosted URLs and data: URLs
+  async function downloadPhoto(photo: GalleryItem) {
+    try {
+      const ext = photo.photoUrl.startsWith('data:image/png') ? 'png' : 'jpg'
+      const fileName = `photobooth-${photo.gallerySession?.guestName || 'photo'}-${photo.id.slice(0, 8)}.${ext}`
+      if (photo.photoUrl.startsWith('data:')) {
+        const a = document.createElement('a')
+        a.href = photo.photoUrl
+        a.download = fileName
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        return
+      }
+      const res = await fetch(photo.photoUrl)
+      if (!res.ok) throw new Error(`Download failed (${res.status})`)
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = fileName
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      toast.success('Download started', { description: fileName })
+    } catch (err) {
+      toast.error('Download failed', {
+        description: err instanceof Error ? err.message : 'Could not download the photo.',
+      })
+    }
+  }
+
   function resetForm() {
     setFormEventId('')
     setFormSessionId('')
@@ -413,10 +499,22 @@ export default function GalleryPage() {
           <h1 className="text-3xl font-bold tracking-tight">Photo Gallery</h1>
           <p className="text-muted-foreground">Browse and manage photos from all events and sessions.</p>
         </div>
-        <Button onClick={() => setUploadOpen(true)} className="gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white">
-          <Upload className="size-4" />
-          Upload Photo
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isSuperAdminRole && (
+            <Button
+              variant={showDeleted ? 'default' : 'outline'}
+              className="gap-2"
+              onClick={() => { setShowDeleted((v) => !v); setPage(1) }}
+            >
+              <Trash2 className="size-4" />
+              {showDeleted ? 'Viewing deleted' : 'Show deleted'}
+            </Button>
+          )}
+          <Button onClick={() => setUploadOpen(true)} className="gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white">
+            <Upload className="size-4" />
+            Upload Photo
+          </Button>
+        </div>
       </div>
 
       {/* Filters */}
@@ -566,6 +664,75 @@ export default function GalleryPage() {
                   {photo.isPublic ? <Globe className="size-3" /> : <Lock className="size-3" />}
                   {photo.isPublic ? 'Public' : 'Private'}
                 </Badge>
+                {/* Soft-deleted badge (visible in the SUPER_ADMIN permanent log view) */}
+                {photo.deletedAt && (
+                  <Badge
+                    variant="destructive"
+                    className="absolute top-2 left-1/2 -translate-x-1/2 text-xs gap-1"
+                  >
+                    <Trash2 className="size-3" />
+                    Deleted
+                  </Badge>
+                )}
+                {/* Action buttons: download for everyone; delete for staff; restore for SUPER_ADMIN */}
+                <div
+                  className="absolute bottom-2 left-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <TooltipProvider>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 rounded-full bg-black/40 hover:bg-black/60 text-white/70"
+                          onClick={() => downloadPhoto(photo)}
+                          aria-label="Download photo"
+                        >
+                          <Download className="size-4" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>Download photo</TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
+                  {photo.deletedAt ? (
+                    isSuperAdminRole && (
+                      <TooltipProvider>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 rounded-full bg-black/40 hover:bg-black/60 text-white/70"
+                              onClick={() => restoreMutation.mutate(photo.id)}
+                              aria-label="Restore photo"
+                            >
+                              <RotateCcw className="size-4" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>Restore photo</TooltipContent>
+                        </Tooltip>
+                      </TooltipProvider>
+                    )
+                  ) : (
+                    <TooltipProvider>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="size-8 rounded-full bg-black/40 hover:bg-black/60 text-white/70"
+                            onClick={() => deleteMutation.mutate(photo.id)}
+                            aria-label="Delete photo"
+                          >
+                            <Trash2 className="size-4" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Delete (hidden, kept for super admin log)</TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  )}
+                </div>
               </div>
               <CardContent className="p-3">
                 {photo.caption && (
@@ -862,6 +1029,49 @@ export default function GalleryPage() {
                     <span className="text-muted-foreground">Relative</span>
                     <p className="font-medium">{formatDistanceToNow(new Date(selectedPhoto.createdAt), { addSuffix: true })}</p>
                   </div>
+                  {selectedPhoto.deletedAt && (
+                    <div className="col-span-2">
+                      <span className="text-muted-foreground">Deleted</span>
+                      <p className="font-medium text-destructive">
+                        {format(new Date(selectedPhoto.deletedAt), 'PPpp')}
+                        {selectedPhoto.deletedBy ? ` by ${selectedPhoto.deletedBy}` : ''}
+                      </p>
+                    </div>
+                  )}
+                </div>
+                {/* Detail dialog actions */}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="outline"
+                    className="gap-2"
+                    onClick={() => downloadPhoto(selectedPhoto)}
+                  >
+                    <Download className="size-4" />
+                    Download
+                  </Button>
+                  {selectedPhoto.deletedAt ? (
+                    isSuperAdminRole && (
+                      <Button
+                        variant="outline"
+                        className="gap-2"
+                        onClick={() => restoreMutation.mutate(selectedPhoto.id)}
+                        disabled={restoreMutation.isPending}
+                      >
+                        <RotateCcw className="size-4" />
+                        Restore
+                      </Button>
+                    )
+                  ) : (
+                    <Button
+                      variant="destructive"
+                      className="gap-2"
+                      onClick={() => deleteMutation.mutate(selectedPhoto.id)}
+                      disabled={deleteMutation.isPending}
+                    >
+                      <Trash2 className="size-4" />
+                      Delete
+                    </Button>
+                  )}
                 </div>
               </div>
             </>

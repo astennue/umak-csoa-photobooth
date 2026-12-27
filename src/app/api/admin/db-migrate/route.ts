@@ -173,6 +173,8 @@ const DESIRED: TableDef[] = [
       col('caption', 'TEXT'),
       col('isPublic', 'BOOLEAN', { nn: true, def: 'true' }),
       col('isFavorite', 'BOOLEAN', { nn: true, def: 'false' }),
+      col('deletedAt', TS),
+      col('deletedBy', 'TEXT'),
       col('createdAt', TS, { nn: true, def: 'CURRENT_TIMESTAMP' }),
       col('updatedAt', TS, { nn: true }),
     ],
