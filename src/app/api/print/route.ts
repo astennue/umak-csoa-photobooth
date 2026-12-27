@@ -54,10 +54,19 @@ export async function GET(request: NextRequest) {
     if (eventId) where.eventId = eventId;
     if (status) where.status = status.toUpperCase();
 
-    // RBAC: ORG_ADMIN and FACILITATOR only see print jobs for their org's events
+    // RBAC: ORG_ADMIN and FACILITATOR only see print jobs for their org's events.
+    // NOTE: PrintJob has no Prisma relation to Event (schema keeps plain eventId
+    // string columns), so the org scope is applied via the org's event id list.
     const orgScope = getOrgScope(ctx);
     if (orgScope) {
-      where.event = { organizationId: orgScope };
+      const orgEvents = await db.event.findMany({
+        where: { organizationId: orgScope },
+        select: { id: true },
+      });
+      const orgEventIds = orgEvents.map((e) => e.id);
+      where.eventId = eventId
+        ? (orgEventIds.includes(eventId) ? eventId : '__none__')
+        : { in: orgEventIds.length ? orgEventIds : ['__none__'] };
     }
 
     const [items, total, statusCounts] = await Promise.all([
@@ -66,19 +75,31 @@ export async function GET(request: NextRequest) {
         skip,
         take: limit,
         orderBy: { createdAt: 'desc' },
-        include: {
-          event: { select: { id: true, name: true } },
-        },
       }),
       db.printJob.count({ where }),
       db.printJob.groupBy({
         by: ['status'],
         _count: { _all: true },
-        where: orgScope || eventId ? where : {},
+        where,
       }),
     ]);
 
-    return successResponse(items, 200, {
+    // Attach event names manually (no relation on the model)
+    const eventIds = Array.from(new Set(items.map((j) => j.eventId).filter((v): v is string => !!v)));
+    let eventNames: Record<string, string> = {};
+    if (eventIds.length > 0) {
+      const evts = await db.event.findMany({
+        where: { id: { in: eventIds } },
+        select: { id: true, name: true },
+      });
+      eventNames = Object.fromEntries(evts.map((e) => [e.id, e.name]));
+    }
+    const itemsWithEvent = items.map((j) => ({
+      ...j,
+      event: j.eventId ? { id: j.eventId, name: eventNames[j.eventId] ?? null } : null,
+    }));
+
+    return successResponse(itemsWithEvent, 200, {
       total,
       page,
       limit,
