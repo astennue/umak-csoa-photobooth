@@ -65,10 +65,9 @@ export async function POST(request: NextRequest) {
       if (buffer.length > MAX_VIDEO_BYTES) {
         return errorResponse('Video too large (max 25 MB)', 413)
       }
-      // Supabase Storage (free tier) REJECTS the video/webm MIME type, so all
-      // boomerangs are stored with the video/mp4 label (browsers sniff the
-      // container and play WebM bytes fine). Real MP4 keeps its correct label.
-      mimeType = 'video/mp4'
+      // Store with the ACTUAL recorded MIME type — the storage layer self-heals
+      // the bucket's MIME allowlist when a type is rejected (see uploadFile).
+      mimeType = actualMime
       filename = `${Date.now()}-${randomUUID().slice(0, 8)}${actualMime === 'video/mp4' ? '.mp4' : '.webm'}`
     } else {
       // ── Static photo strip ──────────────────────────────────────────

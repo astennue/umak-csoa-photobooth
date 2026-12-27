@@ -104,6 +104,36 @@ export interface UploadResult {
  * @param contentType - MIME type
  * @throws Error if Supabase is not configured
  */
+/**
+ * Add `mime` to the storage bucket's allowed-MIME allowlist, preserving every
+ * existing entry. Returns true when the bucket was successfully updated.
+ */
+async function relaxBucketMimeAllowlist(
+  client: SupabaseClient,
+  mime: string
+): Promise<boolean> {
+  try {
+    const { data: bucket } = await client.storage.getBucket(STORAGE_BUCKET)
+    if (!bucket) return false
+    const info = bucket as unknown as {
+      public?: boolean
+      file_size_limit?: number | null
+      allowedMimeTypes?: string[] | null
+    }
+    const current = info.allowedMimeTypes ?? []
+    if (current.includes(mime)) return false
+    const merged = Array.from(new Set([...current, mime]))
+    const { error } = await client.storage.updateBucket(STORAGE_BUCKET, {
+      public: info.public ?? true,
+      fileSizeLimit: info.file_size_limit ?? undefined,
+      allowedMimeTypes: merged,
+    })
+    return !error
+  } catch {
+    return false
+  }
+}
+
 export async function uploadFile(
   buffer: Buffer,
   filename: string,
@@ -119,12 +149,27 @@ export async function uploadFile(
   }
 
   const storagePath = `${folder}/${filename}`
-  const { error: uploadError } = await client.storage
-    .from(STORAGE_BUCKET)
-    .upload(storagePath, buffer, {
-      contentType,
-      upsert: true,
-    })
+  const uploadOnce = () =>
+    client.storage
+      .from(STORAGE_BUCKET)
+      .upload(storagePath, buffer, {
+        contentType,
+        upsert: true,
+      })
+
+  let { error: uploadError } = await uploadOnce()
+
+  // Self-healing: the bucket may have an allowed-MIME allowlist that rejects
+  // newer file kinds (e.g. boomerang videos). Add the requested type to the
+  // bucket's allowlist (keeping the existing entries) and retry once.
+  if (uploadError && /mime type .* is not supported/i.test(uploadError.message)) {
+    const relaxed = await relaxBucketMimeAllowlist(client, contentType)
+    if (relaxed) {
+      console.log(`[Supabase Storage] Bucket allowlist updated to include ${contentType}`)
+      const retry = await uploadOnce()
+      uploadError = retry.error
+    }
+  }
 
   if (uploadError) {
     throw new Error(`Upload to Supabase failed: ${uploadError.message}`)
