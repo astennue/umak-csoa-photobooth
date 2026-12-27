@@ -1,0 +1,1095 @@
+     1→'use client'
+     2→
+     3→import { useState, useMemo, useEffect } from 'react'
+     4→import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+     5→import { useSession } from 'next-auth/react'
+     6→import { toast } from 'sonner'
+     7→import { useAppStore } from '@/lib/store'
+     8→import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+     9→import { Button } from '@/components/ui/button'
+    10→import { Input } from '@/components/ui/input'
+    11→import { Label } from '@/components/ui/label'
+    12→import { Badge } from '@/components/ui/badge'
+    13→import { Skeleton } from '@/components/ui/skeleton'
+    14→import {
+    15→  Table,
+    16→  TableBody,
+    17→  TableCell,
+    18→  TableHead,
+    19→  TableHeader,
+    20→  TableRow,
+    21→} from '@/components/ui/table'
+    22→import {
+    23→  Dialog,
+    24→  DialogContent,
+    25→  DialogDescription,
+    26→  DialogFooter,
+    27→  DialogHeader,
+    28→  DialogTitle,
+    29→} from '@/components/ui/dialog'
+    30→import {
+    31→  Select,
+    32→  SelectContent,
+    33→  SelectItem,
+    34→  SelectTrigger,
+    35→  SelectValue,
+    36→} from '@/components/ui/select'
+    37→import {
+    38→  Tabs,
+    39→  TabsList,
+    40→  TabsTrigger,
+    41→} from '@/components/ui/tabs'
+    42→import { Switch } from '@/components/ui/switch'
+    43→import {
+    44→  ListOrdered,
+    45→  Plus,
+    46→  LayoutGrid,
+    47→  TableIcon,
+    48→  Bell,
+    49→  Play,
+    50→  CheckCircle2,
+    51→  SkipForward,
+    52→  XCircle,
+    53→  Clock,
+    54→  User,
+    55→  Mail,
+    56→  Phone,
+    57→  Radio,
+    58→  Megaphone,
+    59→  ChevronUp,
+    60→  ChevronDown,
+    61→} from 'lucide-react'
+    62→import {
+    63→  QUEUE_TRANSITIONS as STATUS_TRANSITIONS,
+    64→  QUEUE_STATUS_LABELS as STATUS_LABELS,
+    65→} from '@/lib/status'
+    66→
+    67→// --- Types ---
+    68→interface QueueEvent {
+    69→  id: string
+    70→  name: string
+    71→}
+    72→
+    73→interface QueueSession {
+    74→  id: string
+    75→  guestName: string
+    76→}
+    77→
+    78→interface QueueEntry {
+    79→  id: string
+    80→  eventId: string
+    81→  sessionId: string | null
+    82→  position: number
+    83→  status: string
+    84→  name: string
+    85→  email: string | null
+    86→  phone: string | null
+    87→  notifiedAt: string | null
+    88→  activatedAt: string | null
+    89→  completedAt: string | null
+    90→  createdAt: string
+    91→  event: QueueEvent
+    92→  queueSession: QueueSession | null
+    93→}
+    94→
+    95→interface EventOption {
+    96→  id: string
+    97→  name: string
+    98→}
+    99→
+   100→interface PaginatedResponse {
+   101→  success: boolean
+   102→  data: QueueEntry[]
+   103→  total: number
+   104→  page: number
+   105→  limit: number
+   106→}
+   107→
+   108→// --- Status helpers ---
+   109→// STATUS_TRANSITIONS / STATUS_LABELS are imported from '@/lib/status'
+   110→// (single source of truth shared with the API routes).
+   111→
+   112→const BOARD_COLUMNS = [
+   113→  { key: 'WAITING', label: 'Waiting', statuses: ['WAITING', 'NOTIFIED'] },
+   114→  { key: 'ACTIVE', label: 'Active', statuses: ['ACTIVE'] },
+   115→  { key: 'COMPLETED', label: 'Completed', statuses: ['COMPLETED', 'SKIPPED', 'CANCELLED'] },
+   116→]
+   117→
+   118→// localStorage key for the "Auto-notify next guest" toggle (default: off)
+   119→const AUTO_NOTIFY_KEY = 'umak-queue-auto-notify-next'
+   120→// Fetch limit for the queue board (server caps at 200)
+   121→const QUEUE_FETCH_LIMIT = 200
+   122→
+   123→function QueueStatusBadge({ status }: { status: string }) {
+   124→  const colorClasses: Record<string, string> = {
+   125→    WAITING: 'bg-amber-100 text-amber-700 hover:bg-amber-100 dark:bg-amber-900/30 dark:text-amber-400 border border-amber-300 dark:border-amber-700',
+   126→    NOTIFIED: 'bg-cyan-100 text-cyan-700 hover:bg-cyan-100 dark:bg-cyan-900/30 dark:text-cyan-400 border border-cyan-300 dark:border-cyan-700',
+   127→    ACTIVE: 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700',
+   128→    COMPLETED: 'bg-slate-100 text-slate-600 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300 border border-slate-300 dark:border-slate-600',
+   129→    SKIPPED: 'bg-orange-100 text-orange-700 hover:bg-orange-100 dark:bg-orange-900/30 dark:text-orange-400 border border-orange-300 dark:border-orange-700',
+   130→    CANCELLED: 'bg-red-100 text-red-700 hover:bg-red-100 dark:bg-red-900/30 dark:text-red-400 border border-red-300 dark:border-red-700',
+   131→  }
+   132→
+   133→  return (
+   134→    <Badge variant="secondary" className={colorClasses[status] || ''}>
+   135→      {STATUS_LABELS[status] || status}
+   136→    </Badge>
+   137→  )
+   138→}
+   139→
+   140→// --- Time waiting helper ---
+   141→function getTimeWaiting(createdAt: string, completedAt: string | null, status: string): string {
+   142→  const end = completedAt
+   143→    ? new Date(completedAt)
+   144→    : new Date()
+   145→  const start = new Date(createdAt)
+   146→  const diffMs = end.getTime() - start.getTime()
+   147→
+   148→  if (diffMs < 0) return '0m'
+   149→  const minutes = Math.floor(diffMs / 60000)
+   150→  const hours = Math.floor(minutes / 60)
+   151→
+   152→  if (hours > 0) return `${hours}h ${minutes % 60}m`
+   153→  return `${minutes}m`
+   154→}
+   155→
+   156→// --- Form state ---
+   157→interface QueueFormData {
+   158→  eventId: string
+   159→  name: string
+   160→  email: string
+   161→  phone: string
+   162→}
+   163→
+   164→const emptyForm: QueueFormData = {
+   165→  eventId: '',
+   166→  name: '',
+   167→  email: '',
+   168→  phone: '',
+   169→}
+   170→
+   171→// --- Reorder helpers ---
+   172→// Entries that can be reordered: anything still waiting in line (WAITING or
+   173→// NOTIFIED) — once active/completed the position is locked in.
+   174→function isReorderable(entry: QueueEntry): boolean {
+   175→  return entry.status === 'WAITING' || entry.status === 'NOTIFIED'
+   176→}
+   177→
+   178→// 44px (h-11) square icon buttons keep the reorder controls touch-friendly.
+   179→function ReorderButtons({
+   180→  entry,
+   181→  onMove,
+   182→  canMoveUp,
+   183→  canMoveDown,
+   184→  disabled,
+   185→}: {
+   186→  entry: QueueEntry
+   187→  onMove: (entry: QueueEntry, dir: 1 | -1) => void
+   188→  canMoveUp: boolean
+   189→  canMoveDown: boolean
+   190→  disabled: boolean
+   191→}) {
+   192→  return (
+   193→    <div className="flex items-center gap-0.5">
+   194→      <button
+   195→        type="button"
+   196→        aria-label={`Move ${entry.name} up in queue`}
+   197→        title="Move up"
+   198→        disabled={!canMoveUp || disabled}
+   199→        onClick={() => onMove(entry, -1)}
+   200→        className="inline-flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors disabled:pointer-events-none disabled:opacity-30"
+   201→      >
+   202→        <ChevronUp className="size-4" />
+   203→      </button>
+   204→      <button
+   205→        type="button"
+   206→        aria-label={`Move ${entry.name} down in queue`}
+   207→        title="Move down"
+   208→        disabled={!canMoveDown || disabled}
+   209→        onClick={() => onMove(entry, 1)}
+   210→        className="inline-flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground transition-colors disabled:pointer-events-none disabled:opacity-30"
+   211→      >
+   212→        <ChevronDown className="size-4" />
+   213→      </button>
+   214→    </div>
+   215→  )
+   216→}
+   217→
+   218→// --- Per-entry action buttons (shared by table view + mobile card list) ---
+   219→// variant "table": right-aligned, compact, labels hidden below xl (desktop parity)
+   220→// variant "card" : wrapped row with always-visible labels (mobile card list)
+   221→function QueueEntryActions({
+   222→  entry,
+   223→  onStatusChange,
+   224→  variant = 'table',
+   225→}: {
+   226→  entry: QueueEntry
+   227→  onStatusChange: (id: string, status: string) => void
+   228→  variant?: 'table' | 'card'
+   229→}) {
+   230→  const transitions = STATUS_TRANSITIONS[entry.status] || []
+   231→  if (transitions.length === 0) {
+   232→    return <span className="text-xs text-muted-foreground">—</span>
+   233→  }
+   234→  const labelClass = variant === 'table' ? 'hidden xl:inline' : ''
+   235→  return (
+   236→    <div
+   237→      className={
+   238→        variant === 'table'
+   239→          ? 'flex items-center justify-end gap-1'
+   240→          : 'flex flex-wrap items-center gap-1.5'
+   241→      }
+   242→    >
+   243→      {transitions.includes('NOTIFIED') && (
+   244→        <Button
+   245→          size="sm"
+   246→          variant="outline"
+   247→          className="h-7 text-xs gap-1 border-cyan-300 text-cyan-700 hover:bg-cyan-50 dark:border-cyan-700 dark:text-cyan-400 dark:hover:bg-cyan-950"
+   248→          onClick={() => onStatusChange(entry.id, 'NOTIFIED')}
+   249→        >
+   250→          <Bell className="size-3" />
+   251→          <span className={labelClass}>Notify</span>
+   252→        </Button>
+   253→      )}
+   254→      {transitions.includes('ACTIVE') && (
+   255→        <Button
+   256→          size="sm"
+   257→          variant="outline"
+   258→          className="h-7 text-xs gap-1 border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-400 dark:hover:bg-emerald-950"
+   259→          onClick={() => onStatusChange(entry.id, 'ACTIVE')}
+   260→        >
+   261→          <Play className="size-3" />
+   262→          <span className={labelClass}>Activate</span>
+   263→        </Button>
+   264→      )}
+   265→      {transitions.includes('COMPLETED') && (
+   266→        <Button
+   267→          size="sm"
+   268→          variant="outline"
+   269→          className="h-7 text-xs gap-1 border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-400 dark:hover:bg-slate-800"
+   270→          onClick={() => onStatusChange(entry.id, 'COMPLETED')}
+   271→        >
+   272→          <CheckCircle2 className="size-3" />
+   273→          <span className={labelClass}>Complete</span>
+   274→        </Button>
+   275→      )}
+   276→      {transitions.includes('SKIPPED') && (
+   277→        <Button
+   278→          size="sm"
+   279→          variant="outline"
+   280→          className="h-7 text-xs gap-1 border-orange-300 text-orange-700 hover:bg-orange-50 dark:border-orange-700 dark:text-orange-400 dark:hover:bg-orange-950"
+   281→          onClick={() => onStatusChange(entry.id, 'SKIPPED')}
+   282→        >
+   283→          <SkipForward className="size-3" />
+   284→          <span className={labelClass}>Skip</span>
+   285→        </Button>
+   286→      )}
+   287→      {transitions.includes('CANCELLED') && (
+   288→        <Button
+   289→          size="sm"
+   290→          variant="outline"
+   291→          className="h-7 text-xs gap-1 border-red-300 text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-400 dark:hover:bg-red-950"
+   292→          onClick={() => onStatusChange(entry.id, 'CANCELLED')}
+   293→        >
+   294→          <XCircle className="size-3" />
+   295→          <span className={labelClass}>Cancel</span>
+   296→        </Button>
+   297→      )}
+   298→    </div>
+   299→  )
+   300→}
+   301→
+   302→// --- Queue Card for Board View ---
+   303→function QueueCard({
+   304→  entry,
+   305→  onStatusChange,
+   306→  onGoLive,
+   307→  goLivePending,
+   308→  onMove,
+   309→  canMoveUp,
+   310→  canMoveDown,
+   311→  reorderPending,
+   312→}: {
+   313→  entry: QueueEntry
+   314→  onStatusChange: (id: string, status: string) => void
+   315→  onGoLive: (entry: QueueEntry) => void
+   316→  goLivePending: boolean
+   317→  onMove: (entry: QueueEntry, dir: 1 | -1) => void
+   318→  canMoveUp: boolean
+   319→  canMoveDown: boolean
+   320→  reorderPending: boolean
+   321→}) {
+   322→  const transitions = STATUS_TRANSITIONS[entry.status] || []
+   323→  const isTerminal = transitions.length === 0
+   324→
+   325→  return (
+   326→    <Card className="mb-3 shadow-sm hover:shadow-md transition-shadow">
+   327→      <CardContent className="p-3">
+   328→        <div className="flex items-start justify-between gap-2 mb-2">
+   329→          <div className="min-w-0 flex-1">
+   330→            <p className="font-medium text-sm truncate">{entry.name}</p>
+   331→            <div className="flex items-center gap-1">
+   332→              <p className="text-xs text-muted-foreground">#{entry.position}</p>
+   333→              {isReorderable(entry) && (
+   334→                <ReorderButtons
+   335→                  entry={entry}
+   336→                  onMove={onMove}
+   337→                  canMoveUp={canMoveUp}
+   338→                  canMoveDown={canMoveDown}
+   339→                  disabled={reorderPending}
+   340→                />
+   341→              )}
+   342→            </div>
+   343→          </div>
+   344→          <QueueStatusBadge status={entry.status} />
+   345→        </div>
+   346→
+   347→        {entry.email && (
+   348→          <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-1">
+   349→            <Mail className="size-3 shrink-0" />
+   350→            <span className="truncate">{entry.email}</span>
+   351→          </div>
+   352→        )}
+   353→        {entry.phone && (
+   354→          <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-1">
+   355→            <Phone className="size-3 shrink-0" />
+   356→            <span>{entry.phone}</span>
+   357→          </div>
+   358→        )}
+   359→        {entry.queueSession && (
+   360→          <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-1">
+   361→            <User className="size-3 shrink-0" />
+   362→            <span className="truncate">Session: {entry.queueSession.guestName}</span>
+   363→          </div>
+   364→        )}
+   365→
+   366→        <div className="flex items-center gap-1.5 text-xs text-muted-foreground mb-3">
+   367→          <Clock className="size-3 shrink-0" />
+   368→          <span>Waiting: {getTimeWaiting(entry.createdAt, entry.completedAt, entry.status)}</span>
+   369→        </div>
+   370→
+   371→        {/* Action Buttons */}
+   372→        {!isTerminal && (
+   373→          <div className="flex flex-wrap gap-1.5">
+   374→            {transitions.includes('ACTIVE') && (
+   375→              <Button
+   376→                size="sm"
+   377→                className="h-7 text-xs gap-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+   378→                disabled={goLivePending}
+   379→                onClick={() => onGoLive(entry)}
+   380→              >
+   381→                <Radio className="size-3" />
+   382→                Go Live
+   383→              </Button>
+   384→            )}
+   385→            {transitions.includes('NOTIFIED') && (
+   386→              <Button
+   387→                size="sm"
+   388→                variant="outline"
+   389→                className="h-7 text-xs gap-1 border-cyan-300 text-cyan-700 hover:bg-cyan-50 dark:border-cyan-700 dark:text-cyan-400 dark:hover:bg-cyan-950"
+   390→                onClick={() => onStatusChange(entry.id, 'NOTIFIED')}
+   391→              >
+   392→                <Bell className="size-3" />
+   393→                Notify
+   394→              </Button>
+   395→            )}
+   396→            {transitions.includes('ACTIVE') && (
+   397→              <Button
+   398→                size="sm"
+   399→                variant="outline"
+   400→                className="h-7 text-xs gap-1 border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-400 dark:hover:bg-emerald-950"
+   401→                onClick={() => onStatusChange(entry.id, 'ACTIVE')}
+   402→              >
+   403→                <Play className="size-3" />
+   404→                Activate
+   405→              </Button>
+   406→            )}
+   407→            {transitions.includes('COMPLETED') && (
+   408→              <Button
+   409→                size="sm"
+   410→                variant="outline"
+   411→                className="h-7 text-xs gap-1 border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-400 dark:hover:bg-slate-800"
+   412→                onClick={() => onStatusChange(entry.id, 'COMPLETED')}
+   413→              >
+   414→                <CheckCircle2 className="size-3" />
+   415→                Complete
+   416→              </Button>
+   417→            )}
+   418→            {transitions.includes('SKIPPED') && (
+   419→              <Button
+   420→                size="sm"
+   421→                variant="outline"
+   422→                className="h-7 text-xs gap-1 border-orange-300 text-orange-700 hover:bg-orange-50 dark:border-orange-700 dark:text-orange-400 dark:hover:bg-orange-950"
+   423→                onClick={() => onStatusChange(entry.id, 'SKIPPED')}
+   424→              >
+   425→                <SkipForward className="size-3" />
+   426→                Skip
+   427→              </Button>
+   428→            )}
+   429→            {transitions.includes('CANCELLED') && (
+   430→              <Button
+   431→                size="sm"
+   432→                variant="outline"
+   433→                className="h-7 text-xs gap-1 border-red-300 text-red-700 hover:bg-red-50 dark:border-red-700 dark:text-red-400 dark:hover:bg-red-950"
+   434→                onClick={() => onStatusChange(entry.id, 'CANCELLED')}
+   435→              >
+   436→                <XCircle className="size-3" />
+   437→                Cancel
+   438→              </Button>
+   439→            )}
+   440→          </div>
+   441→        )}
+   442→      </CardContent>
+   443→    </Card>
+   444→  )
+   445→}
+   446→
+   447→// --- Main Component ---
+   448→export default function QueuePage() {
+   449→  const queryClient = useQueryClient()
+   450→  const store = useAppStore()
+   451→  const { selectedEventId } = useAppStore()
+   452→  const { data: session } = useSession()
+   453→  const currentRole = (session?.user as any)?.role as string | undefined
+   454→  const currentOrgId = (session?.user as any)?.organizationId as string | undefined
+   455→
+   456→  // Filters & View
+   457→  const [eventFilter, setEventFilter] = useState<string>('all')
+   458→  const [viewMode, setViewMode] = useState<'board' | 'table'>('board')
+   459→  const [createOpen, setCreateOpen] = useState(false)
+   460→  const [form, setForm] = useState<QueueFormData>(emptyForm)
+   461→  const [submitting, setSubmitting] = useState(false)
+   462→  const [goLivePending, setGoLivePending] = useState(false)
+   463→
+   464→  // Auto-notify next guest toggle (persisted in localStorage, default off)
+   465→  const [autoNotifyNext, setAutoNotifyNext] = useState(false)
+   466→  useEffect(() => {
+   467→    try {
+   468→      setAutoNotifyNext(localStorage.getItem(AUTO_NOTIFY_KEY) === 'true')
+   469→    } catch {
+   470→      // ignore
+   471→    }
+   472→  }, [])
+   473→
+   474→  function handleToggleAutoNotify(checked: boolean) {
+   475→    setAutoNotifyNext(checked)
+   476→    try {
+   477→      localStorage.setItem(AUTO_NOTIFY_KEY, String(checked))
+   478→    } catch {
+   479→      // ignore
+   480→    }
+   481→  }
+   482→
+   483→  // Build query params — fetch up to 200 entries for the board view
+   484→  const queryParams = new URLSearchParams()
+   485→  queryParams.set('page', '1')
+   486→  queryParams.set('limit', String(QUEUE_FETCH_LIMIT))
+   487→  const activeEventId = eventFilter === 'all' ? (selectedEventId || '') : eventFilter
+   488→  if (activeEventId) queryParams.set('eventId', activeEventId)
+   489→  if (currentRole) queryParams.set('userRole', currentRole)
+   490→  if (currentOrgId) queryParams.set('userOrgId', currentOrgId)
+   491→
+   492→  // Fetch queue entries
+   493→  const { data: queueData, isLoading: queueLoading, isError: queueError, refetch: refetchQueue } = useQuery<PaginatedResponse>({
+   494→    queryKey: ['queue', activeEventId, currentRole, currentOrgId],
+   495→    queryFn: () => fetch(`/api/queue?${queryParams.toString()}`).then(r => r.json()),
+   496→    retry: 2,
+   497→    // Keep multiple operators' boards in sync (polling; no socket.io needed)
+   498→    refetchInterval: 15000,
+   499→  })
+   500→
+   501→  // Fetch events for dropdowns - scoped to org
+   502→  const eventsParams = new URLSearchParams({ limit: '100' })
+   503→  if (currentRole) eventsParams.set('userRole', currentRole)
+   504→  if (currentOrgId) eventsParams.set('userOrgId', currentOrgId)
+   505→
+   506→  const { data: eventsData } = useQuery<{ success: boolean; data: EventOption[] }>({
+   507→    queryKey: ['events-list', currentRole, currentOrgId],
+   508→    queryFn: () => fetch(`/api/events?${eventsParams.toString()}`).then(r => r.json()),
+   509→    retry: 2,
+   510→  })
+   511→
+   512→  const events = eventsData?.data || []
+   513→  const entries = queueData?.data || []
+   514→
+   515→  // Group entries for board view
+   516→  const boardGroups = useMemo(() => {
+   517→    const groups: Record<string, QueueEntry[]> = {
+   518→      WAITING: [],
+   519→      ACTIVE: [],
+   520→      COMPLETED: [],
+   521→    }
+   522→    entries.forEach((entry) => {
+   523→      if (entry.status === 'WAITING' || entry.status === 'NOTIFIED') {
+   524→        groups.WAITING.push(entry)
+   525→      } else if (entry.status === 'ACTIVE') {
+   526→        groups.ACTIVE.push(entry)
+   527→      } else {
+   528→        groups.COMPLETED.push(entry)
+   529→      }
+   530→    })
+   531→    return groups
+   532→  }, [entries])
+   533→
+   534→  // Mutations
+   535→  const createMutation = useMutation({
+   536→    mutationFn: (data: QueueFormData) =>
+   537→      fetch('/api/queue', {
+   538→        method: 'POST',
+   539→        headers: { 'Content-Type': 'application/json' },
+   540→        body: JSON.stringify({ ...data, userRole: currentRole, userOrgId: currentOrgId }),
+   541→      }).then(r => r.json()),
+   542→    onSuccess: (res) => {
+   543→      if (res.success) {
+   544→        toast.success('Added to queue', { description: `${res.data.name} has been added to the queue at position #${res.data.position}.` })
+   545→        queryClient.invalidateQueries({ queryKey: ['queue'] })
+   546→        setCreateOpen(false)
+   547→        setForm(emptyForm)
+   548→      } else {
+   549→        toast.error('Error', { description: res.error || 'Failed to add to queue' })
+   550→      }
+   551→      setSubmitting(false)
+   552→    },
+   553→    onError: () => {
+   554→      toast.error('Error', { description: 'Failed to add to queue' })
+   555→      setSubmitting(false)
+   556→    },
+   557→  })
+   558→
+   559→  const patchStatusMutation = useMutation({
+   560→    mutationFn: ({ id, status }: { id: string; status: string }) =>
+   561→      fetch(`/api/queue/${id}`, {
+   562→        method: 'PATCH',
+   563→        headers: { 'Content-Type': 'application/json' },
+   564→        body: JSON.stringify({ status }),
+   565→      }).then(r => r.json()),
+   566→    onSuccess: (res, variables) => {
+   567→      if (res.success) {
+   568→        toast.success('Status updated', { description: `Queue entry updated to ${STATUS_LABELS[res.data.status] || res.data.status}.` })
+   569→        queryClient.invalidateQueries({ queryKey: ['queue'] })
+   570→        // Auto-advance: when an entry is completed and auto-notify is enabled,
+   571→        // call the next guest for the currently selected event.
+   572→        if (variables?.status === 'COMPLETED' && autoNotifyNext && activeEventId) {
+   573→          callNextMutation.mutate()
+   574→        }
+   575→      } else {
+   576→        toast.error('Error', { description: res.error || 'Failed to update status' })
+   577→      }
+   578→    },
+   579→    onError: () => {
+   580→      toast.error('Error', { description: 'Failed to update status' })
+   581→    },
+   582→  })
+   583→
+   584→  // Call Next: notify the lowest-position WAITING guest for the selected event
+   585→  const callNextMutation = useMutation({
+   586→    mutationFn: () =>
+   587→      fetch('/api/queue/call-next', {
+   588→        method: 'POST',
+   589→        headers: { 'Content-Type': 'application/json' },
+   590→        body: JSON.stringify({ eventId: activeEventId }),
+   591→      }).then(r => r.json()),
+   592→    onSuccess: (res) => {
+   593→      if (res.success) {
+   594→        // Surface the email notification result so staff know whether the
+   595→        // guest actually received the "you're next" email or only saw the
+   596→        // on-screen status change.
+   597→        const emailSent = res.data?.emailSent === true
+   598→        const emailError = res.data?.emailError
+   599→        if (emailSent) {
+   600→          toast.success('Next guest called', {
+   601→            description: `${res.data.name} is notified (position #${res.data.position}) — a notification email was sent. Use Go Live to start their session.`,
+   602→          })
+   603→        } else {
+   604→          toast.warning('Next guest called — email not sent', {
+   605→            description: `${res.data.name} is notified (position #${res.data.position}).${emailError ? ` Email: ${emailError}` : ' Email delivery is not configured — set up SMTP or Resend in Email Settings.'} Use Go Live to start their session.`,
+   606→          })
+   607→        }
+   608→        queryClient.invalidateQueries({ queryKey: ['queue'] })
+   609→      } else {
+   610→        toast.error('Error', { description: res.error || 'Failed to call next guest' })
+   611→      }
+   612→    },
+   613→    onError: () => {
+   614→      toast.error('Error', { description: 'Failed to call next guest' })
+   615→    },
+   616→  })
+   617→
+   618→  // Reorder: swap positions with the adjacent waiting entry via PUT (position)
+   619→  const reorderMutation = useMutation({
+   620→    mutationFn: async ({ a, b }: { a: QueueEntry; b: QueueEntry }) => {
+   621→      const resA = await fetch(`/api/queue/${a.id}`, {
+   622→        method: 'PUT',
+   623→        headers: { 'Content-Type': 'application/json' },
+   624→        body: JSON.stringify({ position: b.position }),
+   625→      }).then(r => r.json())
+   626→      if (!resA.success) throw new Error(resA.error || 'Failed to reorder queue')
+   627→      const resB = await fetch(`/api/queue/${b.id}`, {
+   628→        method: 'PUT',
+   629→        headers: { 'Content-Type': 'application/json' },
+   630→        body: JSON.stringify({ position: a.position }),
+   631→      }).then(r => r.json())
+   632→      if (!resB.success) throw new Error(resB.error || 'Failed to reorder queue')
+   633→      return true
+   634→    },
+   635→    onSuccess: () => {
+   636→      queryClient.invalidateQueries({ queryKey: ['queue'] })
+   637→    },
+   638→    onError: (err: Error) => {
+   639→      toast.error('Error', { description: err.message || 'Failed to reorder queue' })
+   640→      queryClient.invalidateQueries({ queryKey: ['queue'] })
+   641→    },
+   642→  })
+   643→
+   644→  // Handlers
+   645→  function handleCreate() {
+   646→    if (!form.eventId || !form.name.trim()) {
+   647→      toast.error('Validation Error', { description: 'Event and Name are required.' })
+   648→      return
+   649→    }
+   650→    setSubmitting(true)
+   651→    createMutation.mutate(form)
+   652→  }
+   653→
+   654→  function handleStatusChange(id: string, status: string) {
+   655→    patchStatusMutation.mutate({ id, status })
+   656→  }
+   657→
+   658→  // Find the adjacent waiting entry (same event, WAITING/NOTIFIED) in `dir`
+   659→  // direction for a position swap.
+   660→  function getReorderNeighbor(entry: QueueEntry, dir: 1 | -1): QueueEntry | null {
+   661→    const peers = entries
+   662→      .filter((e) => e.eventId === entry.eventId && isReorderable(e))
+   663→      .sort((a, b) => a.position - b.position)
+   664→    const idx = peers.findIndex((e) => e.id === entry.id)
+   665→    if (idx === -1) return null
+   666→    return peers[idx + dir] || null
+   667→  }
+   668→
+   669→  function handleMove(entry: QueueEntry, dir: 1 | -1) {
+   670→    const neighbor = getReorderNeighbor(entry, dir)
+   671→    if (!neighbor) return
+   672→    reorderMutation.mutate({ a: entry, b: neighbor })
+   673→  }
+   674→
+   675→  // Start Next Guest: atomically create an IN_PROGRESS session for the guest and
+   676→  // mark the queue entry ACTIVE via a single go-live endpoint (previously this
+   677→  // was two separate requests that could leave an orphan session behind).
+   678→  async function handleGoLive(entry: QueueEntry) {
+   679→    setGoLivePending(true)
+   680→    try {
+   681→      const res = await fetch(`/api/queue/${entry.id}/go-live`, {
+   682→        method: 'POST',
+   683→        headers: { 'Content-Type': 'application/json' },
+   684→        body: JSON.stringify({}),
+   685→      })
+   686→      const json = await res.json()
+   687→      if (!json.success) {
+   688→        toast.error('Error', { description: json.error || 'Failed to start guest session' })
+   689→        return
+   690→      }
+   691→      const { session } = json.data as { session: any; entry: any }
+   692→
+   693→      // Set app context and navigate to the live display
+   694→      store.setActiveSession({
+   695→        id: session.id,
+   696→        guestName: session.guestName,
+   697→        guestEmail: session.guestEmail ?? null,
+   698→        eventId: session.eventId,
+   699→        templateId: session.templateId ?? null,
+   700→      })
+   701→      if (session.templateId) {
+   702→        store.setSelectedTemplateId(session.templateId)
+   703→      }
+   704→      store.setSelectedEventId(session.eventId)
+   705→      queryClient.invalidateQueries({ queryKey: ['queue'] })
+   706→      queryClient.invalidateQueries({ queryKey: ['sessions'] })
+   707→      toast.success('Guest is live!', { description: `Session for "${session.guestName}" started — opening Live Display.` })
+   708→      store.setCurrentPage('live-display')
+   709→    } catch {
+   710→      toast.error('Error', { description: 'Failed to start guest session' })
+   711→    } finally {
+   712→      setGoLivePending(false)
+   713→    }
+   714→  }
+   715→
+   716→  function formatDate(dateStr: string | null) {
+   717→    if (!dateStr) return '—'
+   718→    return new Date(dateStr).toLocaleString('en-US', {
+   719→      month: 'short',
+   720→      day: 'numeric',
+   721→      hour: '2-digit',
+   722→      minute: '2-digit',
+   723→    })
+   724→  }
+   725→
+   726→  // Column header color helper
+   727→  const columnHeaderColors: Record<string, string> = {
+   728→    WAITING: 'border-amber-300 dark:border-amber-700',
+   729→    ACTIVE: 'border-emerald-300 dark:border-emerald-700',
+   730→    COMPLETED: 'border-slate-300 dark:border-slate-600',
+   731→  }
+   732→
+   733→  const columnCountBg: Record<string, string> = {
+   734→    WAITING: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
+   735→    ACTIVE: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400',
+   736→    COMPLETED: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400',
+   737→  }
+   738→
+   739→  return (
+   740→    <div className="space-y-6">
+   741→      {/* Header */}
+   742→      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+   743→        <div>
+   744→          <h1 className="text-3xl font-bold tracking-tight">Queue</h1>
+   745→          <p className="text-muted-foreground">Manage the photo session queue for your events.</p>
+   746→        </div>
+   747→        <Button onClick={() => { setForm(emptyForm); setCreateOpen(true) }} className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white">
+   748→          <Plus className="size-4 mr-2" />
+   749→          Add to Queue
+   750→        </Button>
+   751→      </div>
+   752→
+   753→      {/* Filters & View Toggle */}
+   754→      <Card className="border-l-4 border-l-emerald-500">
+   755→        <CardContent className="p-4 space-y-4">
+   756→          {/* Call Next + Auto-notify controls */}
+   757→          <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:justify-between">
+   758→            <div className="flex items-center gap-3 flex-wrap">
+   759→              <Button
+   760→                onClick={() => callNextMutation.mutate()}
+   761→                disabled={!activeEventId || callNextMutation.isPending}
+   762→                className="h-11 gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white"
+   763→                aria-label="Call the next guest to the booth"
+   764→              >
+   765→                <Megaphone className="size-4" />
+   766→                Call Next Guest
+   767→              </Button>
+   768→              <div className="flex items-center gap-2">
+   769→                <Switch
+   770→                  id="auto-notify-next"
+   771→                  checked={autoNotifyNext}
+   772→                  onCheckedChange={handleToggleAutoNotify}
+   773→                  aria-label="Automatically notify the next guest when the active guest completes"
+   774→                />
+   775→                <Label
+   776→                  htmlFor="auto-notify-next"
+   777→                  className="text-xs text-muted-foreground cursor-pointer select-none"
+   778→                >
+   779→                  Auto-notify next guest
+   780→                </Label>
+   781→              </div>
+   782→            </div>
+   783→            {!activeEventId && (
+   784→              <p className="text-xs text-muted-foreground">Select an event to call the next guest.</p>
+   785→            )}
+   786→          </div>
+   787→
+   788→          <div className="flex flex-col sm:flex-row gap-4 items-end">
+   789→            <div className="flex-1 min-w-0">
+   790→              <Label className="text-xs text-muted-foreground mb-1.5 block">Event</Label>
+   791→              <Select value={eventFilter} onValueChange={setEventFilter}>
+   792→                <SelectTrigger>
+   793→                  <SelectValue placeholder="All Events" />
+   794→                </SelectTrigger>
+   795→                <SelectContent>
+   796→                  <SelectItem value="all">All Events</SelectItem>
+   797→                  {events.map((e) => (
+   798→                    <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
+   799→                  ))}
+   800→                </SelectContent>
+   801→              </Select>
+   802→            </div>
+   803→            <Tabs value={viewMode} onValueChange={(v) => setViewMode(v as 'board' | 'table')} className="shrink-0">
+   804→              <TabsList className="h-9">
+   805→                <TabsTrigger value="board" className="gap-1.5 px-3">
+   806→                  <LayoutGrid className="size-3.5" />
+   807→                  Board
+   808→                </TabsTrigger>
+   809→                <TabsTrigger value="table" className="gap-1.5 px-3">
+   810→                  <TableIcon className="size-3.5" />
+   811→                  Table
+   812→                </TabsTrigger>
+   813→              </TabsList>
+   814→            </Tabs>
+   815→          </div>
+   816→        </CardContent>
+   817→      </Card>
+   818→
+   819→      {/* Truncation hint — the board fetches up to 200 entries per event */}
+   820→      {queueData && queueData.total > entries.length && (
+   821→        <p className="text-xs text-muted-foreground">
+   822→          Showing first {entries.length} of {queueData.total} queue entries — use the event filter to narrow the list.
+   823→        </p>
+   824→      )}
+   825→
+   826→      {/* Board View */}
+   827→      {viewMode === 'board' && (
+   828→        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+   829→          {BOARD_COLUMNS.map((col) => {
+   830→            const colEntries = boardGroups[col.key] || []
+   831→            return (
+   832→              <div key={col.key} className="flex flex-col">
+   833→                <div className={`flex items-center justify-between mb-3 pb-2 border-b-2 ${columnHeaderColors[col.key]}`}>
+   834→                  <h3 className="font-semibold text-sm">{col.label}</h3>
+   835→                  <Badge variant="secondary" className={columnCountBg[col.key]}>
+   836→                    {colEntries.length}
+   837→                  </Badge>
+   838→                </div>
+   839→                <div className="flex-1 min-h-0">
+   840→                  {queueLoading ? (
+   841→                    <div className="space-y-3">
+   842→                      {Array.from({ length: 3 }).map((_, i) => (
+   843→                        <Skeleton key={i} className="h-28 w-full rounded-lg" />
+   844→                      ))}
+   845→                    </div>
+   846→                  ) : queueError ? (
+   847→                    <div className="flex flex-col items-center justify-center py-8 gap-3">
+   848→                      <p className="text-sm text-destructive">Failed to load queue.</p>
+   849→                      <Button variant="outline" size="sm" onClick={() => refetchQueue()}>
+   850→                        Retry
+   851→                      </Button>
+   852→                    </div>
+   853→                  ) : colEntries.length === 0 ? (
+   854→                    <div className="flex flex-col items-center justify-center py-8">
+   855→                      <div className="flex size-10 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900/30 mb-2">
+   856→                        <ListOrdered className="size-5 text-emerald-600 dark:text-emerald-400" />
+   857→                      </div>
+   858→                      <p className="text-sm text-muted-foreground">No entries</p>
+   859→                    </div>
+   860→                  ) : (
+   861→                    <div className="max-h-[60vh] overflow-y-auto pr-1 space-y-0 scrollbar-thin">
+   862→                      {colEntries.map((entry) => (
+   863→                        <QueueCard
+   864→                          key={entry.id}
+   865→                          entry={entry}
+   866→                          onStatusChange={handleStatusChange}
+   867→                          onGoLive={handleGoLive}
+   868→                          goLivePending={goLivePending}
+   869→                          onMove={handleMove}
+   870→                          canMoveUp={!!getReorderNeighbor(entry, -1)}
+   871→                          canMoveDown={!!getReorderNeighbor(entry, 1)}
+   872→                          reorderPending={reorderMutation.isPending}
+   873→                        />
+   874→                      ))}
+   875→                    </div>
+   876→                  )}
+   877→                </div>
+   878→              </div>
+   879→            )
+   880→          })}
+   881→        </div>
+   882→      )}
+   883→
+   884→      {/* Table View */}
+   885→      {viewMode === 'table' && (
+   886→        <Card>
+   887→          <CardHeader className="pb-3">
+   888→            <CardTitle className="flex items-center gap-2 text-base">
+   889→              <ListOrdered className="size-4" />
+   890→              Queue Entries
+   891→              {queueData && (
+   892→                <span className="text-muted-foreground font-normal text-sm">
+   893→                  ({queueData.total} total)
+   894→                </span>
+   895→              )}
+   896→            </CardTitle>
+   897→          </CardHeader>
+   898→          <CardContent className="p-0">
+   899→            {queueLoading ? (
+   900→              <div className="p-6 space-y-3">
+   901→                {Array.from({ length: 5 }).map((_, i) => (
+   902→                  <Skeleton key={i} className="h-12 w-full" />
+   903→                ))}
+   904→              </div>
+   905→            ) : queueError ? (
+   906→              <div className="p-6 flex flex-col items-center gap-3">
+   907→                <p className="text-sm text-destructive">Failed to load queue entries.</p>
+   908→                <Button variant="outline" size="sm" onClick={() => refetchQueue()}>
+   909→                  Retry
+   910→                </Button>
+   911→              </div>
+   912→            ) : entries.length === 0 ? (
+   913→              <div className="p-6 text-center text-muted-foreground">
+   914→                <div className="flex size-10 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900/30 mb-2 mx-auto">
+   915→                  <ListOrdered className="size-5 text-emerald-600 dark:text-emerald-400" />
+   916→                </div>
+   917→                <p className="text-muted-foreground">No queue entries found.</p>
+   918→                <p className="text-sm">Add someone to the queue to get started.</p>
+   919→              </div>
+   920→            ) : (
+   921→              <>
+   922→              {/* Table (md and up) — mobile gets the card list below */}
+   923→              <div className="hidden md:block overflow-x-auto">
+   924→                <Table>
+   925→                  <TableHeader>
+   926→                    <TableRow>
+   927→                      <TableHead className="w-16">#</TableHead>
+   928→                      <TableHead className="w-28">Order</TableHead>
+   929→                      <TableHead>Name</TableHead>
+   930→                      <TableHead className="hidden md:table-cell">Email</TableHead>
+   931→                      <TableHead className="hidden lg:table-cell">Phone</TableHead>
+   932→                      <TableHead>Event</TableHead>
+   933→                      <TableHead>Status</TableHead>
+   934→                      <TableHead className="hidden md:table-cell">Wait Time</TableHead>
+   935→                      <TableHead className="text-right">Actions</TableHead>
+   936→                    </TableRow>
+   937→                  </TableHeader>
+   938→                  <TableBody>
+   939→                    {entries.map((entry) => {
+   940→                      const transitions = STATUS_TRANSITIONS[entry.status] || []
+   941→                      const isTerminal = transitions.length === 0
+   942→                      return (
+   943→                        <TableRow key={entry.id} className="hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20">
+   944→                          <TableCell className="font-mono text-muted-foreground">
+   945→                            {entry.position}
+   946→                          </TableCell>
+   947→                          <TableCell>
+   948→                            {isReorderable(entry) ? (
+   949→                              <ReorderButtons
+   950→                                entry={entry}
+   951→                                onMove={handleMove}
+   952→                                canMoveUp={!!getReorderNeighbor(entry, -1)}
+   953→                                canMoveDown={!!getReorderNeighbor(entry, 1)}
+   954→                                disabled={reorderMutation.isPending}
+   955→                              />
+   956→                            ) : (
+   957→                              <span className="text-xs text-muted-foreground">—</span>
+   958→                            )}
+   959→                          </TableCell>
+   960→                          <TableCell className="font-medium">{entry.name}</TableCell>
+   961→                          <TableCell className="hidden md:table-cell text-muted-foreground text-sm">
+   962→                            {entry.email || '—'}
+   963→                          </TableCell>
+   964→                          <TableCell className="hidden lg:table-cell text-muted-foreground text-sm">
+   965→                            {entry.phone || '—'}
+   966→                          </TableCell>
+   967→                          <TableCell className="text-sm">{entry.event?.name || '—'}</TableCell>
+   968→                          <TableCell>
+   969→                            <QueueStatusBadge status={entry.status} />
+   970→                          </TableCell>
+   971→                          <TableCell className="hidden md:table-cell text-muted-foreground text-sm">
+   972→                            {getTimeWaiting(entry.createdAt, entry.completedAt, entry.status)}
+   973→                          </TableCell>
+   974→                          <TableCell className="text-right">
+   975→                            <QueueEntryActions entry={entry} onStatusChange={handleStatusChange} />
+   976→                            {isTerminal && (
+   977→                              <span className="text-xs text-muted-foreground">—</span>
+   978→                            )}
+   979→                          </TableCell>
+   980→                        </TableRow>
+   981→                      )
+   982→                    })}
+   983→                  </TableBody>
+   984→                </Table>
+   985→              </div>
+   986→
+   987→              {/* Mobile card list (below md) — mirrors the table above */}
+   988→              <div className="md:hidden divide-y">
+   989→                {entries.map((entry) => (
+   990→                  <div key={entry.id} className="p-4 space-y-3">
+   991→                    <div className="flex items-start justify-between gap-2">
+   992→                      <div className="min-w-0">
+   993→                        <p className="font-medium truncate">
+   994→                          <span className="font-mono text-muted-foreground mr-1.5">#{entry.position}</span>
+   995→                          {entry.name}
+   996→                        </p>
+   997→                        <p className="text-xs text-muted-foreground truncate">{entry.event?.name || '—'}</p>
+   998→                      </div>
+   999→                      <QueueStatusBadge status={entry.status} />
+  1000→                    </div>
+  1001→                    <div className="space-y-1 text-xs text-muted-foreground">
+  1002→                      {entry.email && <p className="truncate">{entry.email}</p>}
+  1003→                      <p>Waiting: {getTimeWaiting(entry.createdAt, entry.completedAt, entry.status)}</p>
+  1004→                    </div>
+  1005→                    <div className="flex items-center gap-2 flex-wrap">
+  1006→                      {isReorderable(entry) && (
+  1007→                        <ReorderButtons
+  1008→                          entry={entry}
+  1009→                          onMove={handleMove}
+  1010→                          canMoveUp={!!getReorderNeighbor(entry, -1)}
+  1011→                          canMoveDown={!!getReorderNeighbor(entry, 1)}
+  1012→                          disabled={reorderMutation.isPending}
+  1013→                        />
+  1014→                      )}
+  1015→                      <div className="flex-1 min-w-0 flex justify-end">
+  1016→                        <QueueEntryActions
+  1017→                          entry={entry}
+  1018→                          onStatusChange={handleStatusChange}
+  1019→                          variant="card"
+  1020→                        />
+  1021→                      </div>
+  1022→                    </div>
+  1023→                  </div>
+  1024→                ))}
+  1025→              </div>
+  1026→              </>
+  1027→            )}
+  1028→          </CardContent>
+  1029→        </Card>
+  1030→      )}
+  1031→
+  1032→      {/* Add to Queue Dialog */}
+  1033→      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+  1034→        <DialogContent className="sm:max-w-md">
+  1035→          <DialogHeader>
+  1036→            <DialogTitle>Add to Queue</DialogTitle>
+  1037→            <DialogDescription>Add a new person to the event queue.</DialogDescription>
+  1038→          </DialogHeader>
+  1039→          <div className="grid gap-4 py-4">
+  1040→            <div className="grid gap-2">
+  1041→              <Label htmlFor="queue-event">Event *</Label>
+  1042→              <Select value={form.eventId} onValueChange={(v) => setForm(f => ({ ...f, eventId: v }))}>
+  1043→                <SelectTrigger id="queue-event">
+  1044→                  <SelectValue placeholder="Select an event" />
+  1045→                </SelectTrigger>
+  1046→                <SelectContent>
+  1047→                  {events.map((e) => (
+  1048→                    <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>
+  1049→                  ))}
+  1050→                </SelectContent>
+  1051→              </Select>
+  1052→            </div>
+  1053→            <div className="grid gap-2">
+  1054→              <Label htmlFor="queue-name">Name *</Label>
+  1055→              <Input
+  1056→                id="queue-name"
+  1057→                value={form.name}
+  1058→                onChange={(e) => setForm(f => ({ ...f, name: e.target.value }))}
+  1059→                placeholder="Enter name"
+  1060→              />
+  1061→            </div>
+  1062→            <div className="grid gap-2">
+  1063→              <Label htmlFor="queue-email">Email</Label>
+  1064→              <Input
+  1065→                id="queue-email"
+  1066→                type="email"
+  1067→                value={form.email}
+  1068→                onChange={(e) => setForm(f => ({ ...f, email: e.target.value }))}
+  1069→                placeholder="person@example.com"
+  1070→              />
+  1071→            </div>
+  1072→            <div className="grid gap-2">
+  1073→              <Label htmlFor="queue-phone">Phone</Label>
+  1074→              <Input
+  1075→                id="queue-phone"
+  1076→                value={form.phone}
+  1077→                onChange={(e) => setForm(f => ({ ...f, phone: e.target.value }))}
+  1078→                placeholder="+1 (555) 000-0000"
+  1079→              />
+  1080→            </div>
+  1081→          </div>
+  1082→          <DialogFooter>
+  1083→            <Button variant="outline" onClick={() => setCreateOpen(false)} disabled={submitting}>
+  1084→              Cancel
+  1085→            </Button>
+  1086→            <Button onClick={handleCreate} disabled={submitting || !form.eventId || !form.name.trim()} className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white">
+  1087→              {submitting ? 'Adding...' : 'Add to Queue'}
+  1088→            </Button>
+  1089→          </DialogFooter>
+  1090→        </DialogContent>
+  1091→      </Dialog>
+  1092→    </div>
+  1093→  )
+  1094→}
+  1095→
