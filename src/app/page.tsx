@@ -376,6 +376,13 @@ function PageContent() {
   const role = (session?.user as any)?.role as string | undefined
   const navItems = getNavItems(role)
 
+  // Hidden self-test hook: opening /#__crash_test__ intentionally throws during
+  // render so the AppErrorBoundary recovery screen can be verified end-to-end
+  // in any environment. Never triggers without the explicit hash.
+  if (typeof window !== 'undefined' && window.location.hash === '#__crash_test__') {
+    throw new Error('Crash test: intentional client-side exception (#__crash_test__)')
+  }
+
   const pages: Record<Page, React.ComponentType> = {
     dashboard: DashboardPage,
     'live-display': LiveDisplayPage,

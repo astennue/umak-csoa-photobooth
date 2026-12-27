@@ -3,6 +3,7 @@ import { Inter } from "next/font/google";
 import "./globals.css";
 import { Toaster } from "@/components/ui/sonner";
 import { Providers } from "@/components/providers";
+import { AppErrorBoundary } from "@/components/app-error-boundary";
 
 const inter = Inter({
   variable: "--font-geist-sans",
@@ -40,7 +41,7 @@ export default function RootLayout({
         className={`${inter.variable} antialiased bg-background text-foreground`}
       >
         <Providers>
-          {children}
+          <AppErrorBoundary>{children}</AppErrorBoundary>
         </Providers>
         <Toaster />
       </body>
