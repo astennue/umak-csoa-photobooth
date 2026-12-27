@@ -78,6 +78,7 @@ import {
   loadPrintPrefs,
   savePrintPrefs,
   blobToDataUrl,
+  pickRecorderMime,
   DEFAULT_PRINT_OPTIONS,
   PRINT_MEDIA_LABELS,
   type PrintOptions,
@@ -1503,8 +1504,10 @@ export default function LiveDisplay() {
 
       if (!sourceStream) throw new Error('No video source available')
 
+      // MP4 first (Supabase rejects webm uploads); webm fallback for old browsers
+      const recorderMime = pickRecorderMime()
       const mediaRecorder = new MediaRecorder(sourceStream, {
-        mimeType: 'video/webm;codecs=vp8',
+        mimeType: recorderMime,
       })
 
       mediaRecorder.ondataavailable = (e) => {
@@ -1519,7 +1522,7 @@ export default function LiveDisplay() {
 
         const discard = boomerangDiscardRef.current
         boomerangDiscardRef.current = false
-        const blob = new Blob(discard ? [] : recordedChunksRef.current, { type: 'video/webm' })
+        const blob = new Blob(discard ? [] : recordedChunksRef.current, { type: recorderMime })
 
         if (discard || blob.size === 0) {
           setRecordingBoomerang(false)
@@ -1664,10 +1667,11 @@ export default function LiveDisplay() {
     handlePrint(undefined, opts)
   }, [printMedia, printCopies, selectedTemplate?.id, handlePrint])
 
-  // ── Download boomerang (forward WebM, full quality) ──
+  // ── Download boomerang (forward clip, full quality) ──
   const downloadBoomerang = useCallback(() => {
     if (!boomerangBlob) return
-    downloadBlob(boomerangBlob, makeBoomerangFilename())
+    const ext = boomerangBlob.type.includes('mp4') ? '.mp4' : '.webm'
+    downloadBlob(boomerangBlob, makeBoomerangFilename(ext))
     toast.success('Boomerang downloaded!')
   }, [boomerangBlob])
 
@@ -2253,8 +2257,10 @@ export default function LiveDisplay() {
       }
       if (!sourceStream) throw new Error('No video source available')
 
+      // MP4 first (Supabase rejects webm uploads); webm fallback for old browsers
+      const guidedRecorderMime = pickRecorderMime()
       const mediaRecorder = new MediaRecorder(sourceStream, {
-        mimeType: 'video/webm;codecs=vp8',
+        mimeType: guidedRecorderMime,
       })
       mediaRecorder.ondataavailable = (e) => {
         if (e.data.size > 0) recordedChunksRef.current.push(e.data)
@@ -2263,7 +2269,7 @@ export default function LiveDisplay() {
         try { mirrorLoop?.stop() } catch { /* ignore */ }
         const discard = boomerangDiscardRef.current
         boomerangDiscardRef.current = false
-        const blob = new Blob(discard ? [] : recordedChunksRef.current, { type: 'video/webm' })
+        const blob = new Blob(discard ? [] : recordedChunksRef.current, { type: guidedRecorderMime })
         if (discard || blob.size === 0) {
           setRecordingBoomerang(false)
           return
@@ -2398,7 +2404,9 @@ export default function LiveDisplay() {
         return { stop: async () => null }
       }
 
-      const recorder = new MediaRecorder(sourceStream, { mimeType: 'video/webm;codecs=vp8' })
+      // Per-frame clips: MP4 first (Supabase rejects webm uploads)
+      const frameRecorderMime = pickRecorderMime()
+      const recorder = new MediaRecorder(sourceStream, { mimeType: frameRecorderMime })
       const chunks: Blob[] = []
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunks.push(e.data)
@@ -2415,7 +2423,7 @@ export default function LiveDisplay() {
             const finish = () => {
               clearTimeout(safetyStop)
               try { mirrorLoop?.stop() } catch { /* ignore */ }
-              const blob = new Blob(chunks, { type: 'video/webm' })
+              const blob = new Blob(chunks, { type: frameRecorderMime })
               resolve(blob.size > 0 ? blob : null)
             }
             if (recorder.state === 'inactive') {

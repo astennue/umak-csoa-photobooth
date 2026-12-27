@@ -20,6 +20,38 @@ export interface MirrorCanvasStream {
 }
 
 /**
+ * Best supported MediaRecorder mimeType for boomerang recordings.
+ *
+ * MP4 (H.264) is preferred: Supabase Storage (free tier) REJECTS uploads of
+ * the video/webm MIME type, so recording real MP4 bytes lets the boomerang
+ * upload + play back end-to-end. Older browsers fall back to WebM — those
+ * bytes still upload (relabeled) and browsers sniff + play them.
+ */
+export function pickRecorderMime(): string {
+  const candidates = [
+    'video/mp4;codecs=avc1.42E01E',
+    'video/mp4;codecs=avc1',
+    'video/mp4',
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ]
+  for (const mime of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) return mime
+    } catch {
+      /* keep trying */
+    }
+  }
+  return 'video/webm'
+}
+
+/** Extension for a recorded boomerang blob ('.mp4' or '.webm'). */
+export function boomerangExtensionForMime(mime: string): string {
+  return mime.includes('mp4') ? '.mp4' : '.webm'
+}
+
+/**
  * Builds a MediaStream from a <video> element by drawing each frame (with an
  * optional horizontal mirror flip) into an offscreen canvas. Use this when
  * there is no virtual-background composite canvas — it guarantees the mirror
@@ -323,13 +355,13 @@ export function createPingPongPlayer(
   }
 }
 
-/** `boomerang-YYYYMMDD-HHmmss.webm` */
-export function makeBoomerangFilename(now: Date = new Date()): string {
+/** `boomerang-YYYYMMDD-HHmmss.webm` (or `.mp4` when recorded as MP4) */
+export function makeBoomerangFilename(now: Date = new Date(), ext = '.webm'): string {
   const p = (n: number) => String(n).padStart(2, '0')
   const stamp =
     `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}` +
     `-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`
-  return `boomerang-${stamp}.webm`
+  return `boomerang-${stamp}${ext}`
 }
 
 /** Trigger a browser download for a Blob (used for the boomerang WebM). */
