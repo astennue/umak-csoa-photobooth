@@ -2361,7 +2361,7 @@ export default function LiveDisplay() {
     }
   }, [guidedStage, drawSlotLive])
 
-  // ── Guided boomerang recording (whole capture stage, hard cap 12s) ──
+  // ── Guided boomerang recording (whole capture stage, hard cap 10s) ──
   const stopGuidedBoomerangRecording = useCallback(() => {
     if (guidedBoomerangStopTimerRef.current) {
       clearTimeout(guidedBoomerangStopTimerRef.current)
@@ -2425,7 +2425,7 @@ export default function LiveDisplay() {
         setBoomerangUrl(url)
         setRecordingBoomerang(false)
         // Ping-pong reversed copy (best effort — falls back to forward loop).
-        // Reduced width/fps so the reversal of a ~12s clip finishes quickly.
+        // Reduced width/fps so the reversal of a ~10s clip finishes quickly.
         const recordingToken = boomerangTokenRef.current
         setBoomerangReversing(true)
         createReversedClipUrl(url, { maxWidth: 360, fps: 16 })
@@ -2440,14 +2440,15 @@ export default function LiveDisplay() {
       }
       mediaRecorderRef.current = mediaRecorder
       mediaRecorder.start()
-      // Hard cap the recording at 12 seconds (whole capture stage).
+      // Hard cap the recording at 10 seconds (matches the delivered boomerang
+      // duration — the composited template video is pinned to ~10s too).
       guidedBoomerangStopTimerRef.current = setTimeout(() => {
         guidedBoomerangStopTimerRef.current = null
         const rec = mediaRecorderRef.current
         if (rec && rec.state === 'recording') {
           try { rec.stop() } catch { /* ignore */ }
         }
-      }, 12000)
+      }, 10000)
     } catch {
       try { mirrorLoop?.stop() } catch { /* ignore */ }
       setRecordingBoomerang(false)
@@ -2916,6 +2917,9 @@ export default function LiveDisplay() {
       fps: 15,
       videoBitsPerSecond: 1_000_000,
       cycles: 2,
+      // Delivered boomerang (download / scan page / email) must be ~10s
+      // regardless of how long the raw recordings are.
+      targetDurationSeconds: 10,
     })
       .then((result) => result?.blob ?? null)
       .catch(() => null)

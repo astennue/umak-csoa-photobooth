@@ -12,8 +12,12 @@
  * The resulting blob is what gets downloaded, uploaded to the QR scan page,
  * and attached to emails — so guests always get "the one in the template".
  *
- * Output is intentionally small (≤ ~3 MB) so it passes Vercel's ~4.5 MB
- * request-body limit when uploaded as a base64 JSON dataUrl.
+ * The output duration is PINNED to ~10 seconds (targetDurationSeconds, default
+ * 10) regardless of how long the raw recordings are: every ping-pong pass is
+ * squeezed into a fixed real-time window via playbackRate (mild speed-up ≤
+ * 2.5×), so a 4s clip and a 10s clip both produce a ~10s boomerang. Output is
+ * intentionally small (≤ ~3 MB) so it passes Vercel's ~4.5 MB request-body
+ * limit when uploaded as a base64 JSON dataUrl.
  */
 
 import {
@@ -50,6 +54,9 @@ export interface BoomerangStripOptions {
   videoBitsPerSecond?: number
   /** How many forward+reverse passes to record. Default 2. */
   cycles?: number
+  /** Target OUTPUT duration in seconds — the video is trimmed/sped to fit.
+   *  Default 10 (user requirement: the boomerang must be ~10 seconds). */
+  targetDurationSeconds?: number
   /** Progress callback 0..1 (best effort). */
   onProgress?: (p: number) => void
 }
@@ -113,6 +120,41 @@ function loadVideo(src: string, timeoutMs = 8000): Promise<HTMLVideoElement | nu
     video.addEventListener('loadedmetadata', onMeta)
     video.addEventListener('error', onErr)
     video.src = src
+  })
+}
+
+/**
+ * MediaRecorder-produced WebM blobs can report `duration === Infinity` even
+ * after metadata loads (Chrome). Seek far past the end to force the browser
+ * to compute the real duration (same trick as resolveVideoDuration in
+ * boomerang.ts), then restore the playhead. Returns 0 when the duration
+ * cannot be determined — callers skip such tracks.
+ */
+function fixVideoDuration(video: HTMLVideoElement): Promise<number> {
+  if (Number.isFinite(video.duration) && video.duration > 0) {
+    return Promise.resolve(video.duration)
+  }
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      video.removeEventListener('durationchange', finish)
+      const d = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0
+      try {
+        video.currentTime = 0
+      } catch {
+        /* ignore */
+      }
+      resolve(d)
+    }
+    video.addEventListener('durationchange', finish)
+    try {
+      video.currentTime = 1e101 // forces duration computation
+    } catch {
+      finish()
+    }
+    setTimeout(finish, 2000)
   })
 }
 
@@ -196,11 +238,15 @@ function drawQrImage(
 /**
  * Renders the composited template boomerang video.
  *
- * All slots are driven by one shared wall-clock: for slot i with clip duration
- * d_i, position = t mod (2·d_i) — the first half plays the forward clip, the
- * second half plays the reversed clip (ping-pong). Slots without a reversed
- * copy simply loop their forward clip. Every slot restarts together, keeping
- * the whole strip in sync for the entire recording.
+ * The output duration is pinned to `targetDurationSeconds` (default 10s).
+ * All slots share one wall-clock: each ping-pong pass lasts exactly
+ * w = target / (2·cycles) real seconds, and each slot shows a media window of
+ * its clip during that pass at playbackRate = mediaWindow / w (clamped so the
+ * speed-up never exceeds 2.5×; longer clips keep only their last window — the
+ * capture moment lives at the END of each recording). Slots without a
+ * reversed copy simply loop their forward clip at the same rate. Phase
+ * switches land on identical frames (a forward pass ends on the exact frame a
+ * reverse pass starts on), so the bounce looks seamless.
  *
  * Returns null when there is nothing to render (no clips / no canvas) —
  * callers should fall back to the raw recorded clip.
@@ -212,6 +258,7 @@ export async function renderBoomerangStripVideo(
   const fps = Math.min(30, Math.max(6, opts.fps ?? 15))
   const bitrate = opts.videoBitsPerSecond ?? 1_000_000
   const cycles = Math.min(4, Math.max(1, opts.cycles ?? 2))
+  const target = Math.min(30, Math.max(4, opts.targetDurationSeconds ?? 10))
 
   try {
     if (typeof document === 'undefined') return null
@@ -263,7 +310,14 @@ export async function renderBoomerangStripVideo(
       forward: HTMLVideoElement
       reversed: HTMLVideoElement | null
       duration: number
+      /** Media window shown per pass: [mediaFrom, mediaTo] inside the clip. */
+      mediaFrom: number
+      mediaTo: number
+      /** playbackRate that squeezes the media window into one real-time pass. */
+      rate: number
       ph: PlaceholderDef
+      /** Last applied phase index (-1 = playback not started yet). */
+      phase: number
     }
     const tracks: SlotTrack[] = []
     for (let i = 0; i < photoPhs.length && i < slots.length; i++) {
@@ -271,25 +325,45 @@ export async function renderBoomerangStripVideo(
       if (!slotSrc) continue
       const forward = await loadVideo(slotSrc)
       if (!forward) continue
-      const duration =
-        Number.isFinite(forward.duration) && forward.duration > 0.05 ? forward.duration : 0
+      const duration = await fixVideoDuration(forward)
       if (!duration) continue
       let reversed: HTMLVideoElement | null = null
       const reversedSrc = slots[i]?.reversedSrc
       if (reversedSrc) {
         reversed = await loadVideo(reversedSrc)
-        if (reversed && !(Number.isFinite(reversed.duration) && reversed.duration > 0.05)) {
+        if (reversed && !(await fixVideoDuration(reversed))) {
           reversed = null
         }
       }
-      tracks.push({ forward, reversed, duration, ph: photoPhs[i] })
+      tracks.push({
+        forward,
+        reversed,
+        duration,
+        mediaFrom: 0,
+        mediaTo: duration,
+        rate: 1,
+        ph: photoPhs[i],
+        phase: -1,
+      })
     }
     if (tracks.length === 0) return null
 
-    // ── Timing: shared cycle = one full forward+reverse of the LONGEST clip ──
-    const maxDur = Math.max(...tracks.map((t) => t.duration))
-    const cycle = 2 * maxDur
-    const total = cycles * cycle
+    // ── Timing: the OUTPUT is pinned to ~targetDurationSeconds ──────────
+    // One real-time "pass" lasts w seconds and shows a media window of the
+    // clip at playbackRate = mediaWindow / w, so:
+    //   total = cycles · 2 · w = targetDurationSeconds   (exact)
+    // Clips longer than 2.5·w keep only their LAST 2.5·w seconds — the capture
+    // moment (flash + pose) lives at the END of each recording — so the
+    // speed-up never exceeds 2.5×.
+    const w = target / (2 * cycles) // real seconds per pass
+    const maxMediaPerPass = 2.5 * w
+    for (const track of tracks) {
+      const d = track.duration
+      const mediaWindow = Math.min(d, maxMediaPerPass)
+      track.mediaFrom = Math.max(0, d - mediaWindow)
+      track.mediaTo = d
+      track.rate = Math.min(8, Math.max(0.25, mediaWindow / w))
+    }
 
     const canvas = document.createElement('canvas')
     canvas.width = W
@@ -332,49 +406,128 @@ export async function renderBoomerangStripVideo(
       recorder.onstop = () => resolve()
     })
 
-    const frames = Math.max(1, Math.round(total * fps))
-    const step = total / frames
+    const frames = Math.max(1, Math.round(target * fps))
+    const step = target / frames
+    const totalPhases = cycles * 2
 
     recorder.start()
     const startedAt = performance.now()
 
-    for (let f = 0; f <= frames; f++) {
-      const t = Math.min(total, f * step)
+    // PLAYBACK MODE (default): the slot videos PLAY at their compressed rate
+    // and each paced iteration just drawImage()s their CURRENT frame — no
+    // per-frame seeks. This keeps the render loop in real time so the recorded
+    // duration matches the target. (The old seek-every-track-every-frame loop
+    // was the cause of multi-minute outputs: each await-seek pushed the
+    // recorder's clock out, and MediaRecorder timestamps frames when they are
+    // actually committed.) If the browser refuses playback (autoplay policy),
+    // we degrade to the classic SEEK MODE below.
+    let playMode = true
+    for (const track of tracks) {
+      try {
+        track.forward.currentTime = track.mediaFrom
+      } catch {
+        /* ignore */
+      }
+      track.forward.playbackRate = track.rate
+      try {
+        const p = track.forward.play()
+        if (p) p.catch(() => { playMode = false })
+      } catch {
+        playMode = false
+      }
+    }
 
-      // 1. Seek EVERY track first — the awaits here are safe because the
-      //    canvas still holds the previous COMPLETE frame, so even if the
-      //    browser captures during this phase it captures a good frame.
+    for (let f = 0; f <= frames; f++) {
+      const t = Math.min(target, f * step)
+      const phase = Math.min(totalPhases - 1, Math.floor(t / w))
+      const local = t - phase * w // 0..w — progress within the current pass
+      // Running behind schedule? Skip fine-grained sync work this frame so
+      // the output duration stays faithful (slower devices just record fewer
+      // unique frames instead of a longer video).
+      const behind = performance.now() - startedAt > (f + 1) * step * 1000
+
       interface FrameTarget {
         el: HTMLVideoElement
         ph: PlaceholderDef
       }
       const frameTargets: FrameTarget[] = []
-      for (const track of tracks) {
-        const d = track.duration
-        let el: HTMLVideoElement
-        let time: number
-        if (track.reversed) {
-          const local = t % (2 * d)
-          if (local < d) {
-            el = track.forward
-            time = local
-          } else {
-            el = track.reversed
-            time = local - d
+
+      if (playMode) {
+        // 1. Keep every track's phase + media time in sync with the clock.
+        for (const track of tracks) {
+          if (!track.reversed) {
+            // Forward-only track: loop the whole clip at the track rate.
+            if (track.phase < 0) {
+              track.phase = 0
+              track.forward.loop = true
+              try { track.forward.currentTime = 0 } catch { /* ignore */ }
+              const p = track.forward.play()
+              if (p) p.catch(() => { playMode = false })
+            } else if (track.forward.paused && !behind) {
+              const p = track.forward.play()
+              if (p) p.catch(() => { playMode = false })
+            }
+          } else if (track.phase !== phase) {
+            // Phase switch — pause the outgoing element, seek + play the
+            // incoming one. Boundary frames match (a forward pass ends on the
+            // exact frame the reverse pass starts on), so any seek lag is
+            // visually seamless.
+            track.phase = phase
+            const incoming = phase % 2 === 1 ? track.reversed : track.forward
+            const outgoing = phase % 2 === 1 ? track.forward : track.reversed
+            if (outgoing) {
+              try { outgoing.pause() } catch { /* ignore */ }
+            }
+            const startMedia = phase % 2 === 1 ? 0 : track.mediaFrom
+            try { incoming.currentTime = startMedia } catch { /* ignore */ }
+            incoming.playbackRate = track.rate
+            const p = incoming.play()
+            if (p) p.catch(() => { playMode = false })
+          } else if (!behind) {
+            // Drift correction — realign media time with the shared clock.
+            const el = phase % 2 === 1 ? track.reversed : track.forward
+            const expected =
+              phase % 2 === 1
+                ? Math.min(local * track.rate, track.duration - 0.01)
+                : Math.min(track.mediaFrom + local * track.rate, track.mediaTo - 0.01)
+            if (Math.abs(el.currentTime - expected) > 0.35) {
+              try { el.currentTime = expected } catch { /* ignore */ }
+            }
           }
-        } else {
-          el = track.forward
-          time = t % d
         }
-        time = Math.min(Math.max(0, time), Math.max(0, d - 0.01))
-        // Skip redundant seeks (already showing the wanted frame)
-        if (Math.abs(el.currentTime - time) > 0.02) {
-          await seekTo(el, time)
+        // 2. Active element per slot for this frame.
+        for (const track of tracks) {
+          const el = track.reversed && phase % 2 === 1 ? track.reversed : track.forward
+          frameTargets.push({ el, ph: track.ph })
         }
-        frameTargets.push({ el, ph: track.ph })
+      } else {
+        // SEEK MODE (fallback): position every track by seeking each frame.
+        for (const track of tracks) {
+          let el: HTMLVideoElement
+          let media: number
+          if (track.reversed) {
+            if (phase % 2 === 1) {
+              el = track.reversed
+              media = Math.min(local * track.rate, track.duration - 0.01)
+            } else {
+              el = track.forward
+              media = Math.min(track.mediaFrom + local * track.rate, track.mediaTo - 0.01)
+            }
+          } else {
+            el = track.forward
+            media = (t * track.rate) % track.duration
+          }
+          media = Math.min(Math.max(0, media), Math.max(0, track.duration - 0.01))
+          // Skip redundant seeks (already showing the wanted frame); skip all
+          // seeks when behind schedule to keep the output duration faithful.
+          if (!behind && Math.abs(el.currentTime - media) > 0.02) {
+            await seekTo(el, media)
+          }
+          frameTargets.push({ el, ph: track.ph })
+        }
       }
 
-      // 2. Compose the ENTIRE frame in ONE synchronous block — no awaits —
+      // 3. Compose the ENTIRE frame in ONE synchronous block — no awaits —
       //    so an automatic capture can never see a half-drawn canvas.
       //    White base + strip design
       ctx.fillStyle = '#ffffff'
@@ -387,9 +540,9 @@ export async function renderBoomerangStripVideo(
         }
       }
       // Each slot — ping-pong phase from the SHARED clock
-      for (const target of frameTargets) {
-        if (target.el.readyState >= 2) {
-          drawVideoIntoPlaceholder(ctx, target.el, target.ph, W, H)
+      for (const frameTarget of frameTargets) {
+        if (frameTarget.el.readyState >= 2) {
+          drawVideoIntoPlaceholder(ctx, frameTarget.el, frameTarget.ph, W, H)
         }
       }
       // QR placeholder
@@ -405,16 +558,23 @@ export async function renderBoomerangStripVideo(
         }
       }
 
-      // 3. Commit exactly one capture for this fully-composed frame
+      // 4. Commit exactly one capture for this fully-composed frame
       requestFrame()
 
       opts.onProgress?.(f / frames)
 
-      // Wall-clock pacing keeps the output duration faithful even when
-      // seeks are slow (the recorder simply captures fewer unique frames).
-      const target = startedAt + (f * 1000) / fps
-      const wait = target - performance.now()
+      // Wall-clock pacing keeps the output duration faithful.
+      const paceAt = startedAt + (f * 1000) / fps
+      const wait = paceAt - performance.now()
       if (wait > 0) await sleep(wait)
+    }
+
+    // Settle playback before stopping the recorder.
+    for (const track of tracks) {
+      try { track.forward.pause() } catch { /* ignore */ }
+      if (track.reversed) {
+        try { track.reversed.pause() } catch { /* ignore */ }
+      }
     }
 
     recorder.stop()
@@ -423,7 +583,7 @@ export async function renderBoomerangStripVideo(
 
     const blob = new Blob(chunks, { type: mimeType.split(';')[0] })
     if (blob.size === 0) return null
-    return { blob, url: URL.createObjectURL(blob), width: W, height: H, durationSeconds: total }
+    return { blob, url: URL.createObjectURL(blob), width: W, height: H, durationSeconds: target }
   } catch {
     return null
   }
