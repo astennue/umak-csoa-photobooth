@@ -56,7 +56,9 @@ export async function POST(request: NextRequest) {
       if (!videoDataUrl || typeof videoDataUrl !== 'string' || !videoDataUrl.startsWith('data:video/')) {
         return errorResponse('A valid video dataUrl is required', 400)
       }
-      const videoMatch = videoDataUrl.match(/^data:(video\/(?:webm|mp4));base64,(.+)$/) as RegExpMatchArray | null
+      // MediaRecorder Blobs carry codec params in their type (e.g.
+      // "video/mp4;codecs=avc1.42E01E"), so the dataUrl may include them.
+      const videoMatch = videoDataUrl.match(/^data:(video\/(?:webm|mp4))(?:;[^;]+)*;base64,(.+)$/) as RegExpMatchArray | null
       if (!videoMatch) {
         return errorResponse('Unsupported video dataUrl format (use video/mp4 or video/webm)', 400)
       }
