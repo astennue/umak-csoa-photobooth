@@ -254,12 +254,21 @@ function FrameBoomerangVideo({
     return destroy
   }, [src, reversedSrc])
 
-  // Register the video elements with the parent's sync controller
+  // Register the video elements with the parent's sync controller.
+  // onRegister is kept in a ref and the effect only depends on the CLIPS so a
+  // new inline callback identity (parent re-render) cannot re-trigger the
+  // registration. Re-registering on every parent render used to feed an
+  // infinite setState loop (React error #185 "Maximum update depth exceeded")
+  // that crashed the app when Finish Session was pressed at the FINAL stage.
+  const onRegisterRef = useRef(onRegister)
+  useEffect(() => {
+    onRegisterRef.current = onRegister
+  })
   useEffect(() => {
     const a = aRef.current
     if (!a) return
-    onRegister?.(a, reversedSrc ? bRef.current : null)
-  }, [src, reversedSrc, onRegister])
+    onRegisterRef.current?.(a, reversedSrc ? bRef.current : null)
+  }, [src, reversedSrc])
 
   return (
     <>
@@ -2055,11 +2064,18 @@ export default function LiveDisplay() {
   const registerFinalSlotVideo = useCallback(
     (idx: number, a: HTMLVideoElement | null, b: HTMLVideoElement | null) => {
       if (!a) {
-        finalSlotVideosRef.current.delete(idx)
+        // Only bump the counter when something actually changed — identical
+        // re-registrations must not re-render the parent (React #185 guard).
+        if (finalSlotVideosRef.current.has(idx)) {
+          finalSlotVideosRef.current.delete(idx)
+          setFinalSlotsRegistered((n) => n + 1)
+        }
       } else {
+        const prev = finalSlotVideosRef.current.get(idx)
+        if (prev && prev.a === a && prev.b === b) return // no-op re-registration
         finalSlotVideosRef.current.set(idx, { a, b })
+        setFinalSlotsRegistered((n) => n + 1)
       }
-      setFinalSlotsRegistered((n) => n + 1)
     },
     []
   )
