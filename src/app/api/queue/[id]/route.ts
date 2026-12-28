@@ -147,7 +147,8 @@ export async function PATCH(
 
     const existing = await db.queueEntry.findUnique({
       where: { id },
-      include: { event: { select: { organizationId: true } } },
+      // name is needed for the manual "Notify" email subject/body below
+      include: { event: { select: { organizationId: true, name: true } } },
     });
     if (!existing) {
       return errorResponse('Queue entry not found', 404);

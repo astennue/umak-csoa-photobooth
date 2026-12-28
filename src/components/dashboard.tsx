@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, type ComponentType } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSession } from 'next-auth/react'
 import {
@@ -584,7 +584,14 @@ export default function DashboardPage() {
   const showOrgs = isSuperAdmin
 
   // Build primary stats based on role
-  const primaryStats = []
+  interface PrimaryStat {
+    title: string
+    value: number
+    description: string
+    icon: ComponentType<{ className?: string }>
+    gradient: string
+  }
+  const primaryStats: PrimaryStat[] = []
   if (showOrgs) {
     primaryStats.push({
       title: 'Organizations',
@@ -617,7 +624,15 @@ export default function DashboardPage() {
   })
 
   // Build secondary stats based on role
-  const secondaryStats = []
+  interface SecondaryStat {
+    title: string
+    value: number
+    icon: ComponentType<{ className?: string }>
+    borderColor: string
+    iconBg: string
+    iconColor: string
+  }
+  const secondaryStats: SecondaryStat[] = []
   secondaryStats.push({
     title: 'Total Events',
     value: analytics?.totalEvents ?? 0,
@@ -654,7 +669,16 @@ export default function DashboardPage() {
   }
 
   // Quick actions based on role
-  const quickActions = []
+  interface QuickAction {
+    label: string
+    desc: string
+    icon: ComponentType<{ className?: string }>
+    page: 'events' | 'sessions' | 'queue'
+    borderClass: string
+    hoverClass: string
+    gradientClass: string
+  }
+  const quickActions: QuickAction[] = []
   quickActions.push({
     label: 'Manage Events',
     desc: 'View and manage all events',

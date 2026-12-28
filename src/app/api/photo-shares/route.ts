@@ -109,7 +109,8 @@ export async function POST(request: NextRequest) {
     const expiresAt = hours > 0 ? new Date(Date.now() + hours * 3600 * 1000) : null
 
     // Optional session link (adds guest/event context on the share page)
-    let session = null
+    // Typed as the Prisma result so the reassignment below type-checks.
+    let session: Awaited<ReturnType<typeof db.session.findUnique>> = null
     if (sessionId && typeof sessionId === 'string') {
       session = await db.session.findUnique({
         where: { id: sessionId },
@@ -121,7 +122,7 @@ export async function POST(request: NextRequest) {
     const result = await uploadFile(buffer, filename, 'shares', mimeType)
 
     // Create share record with a short unique token (retry on collision)
-    let created = null
+    let created: Awaited<ReturnType<typeof db.photoShare.create>> | null = null
     for (let attempt = 0; attempt < 3 && !created; attempt++) {
       const token = generateToken()
       try {

@@ -4,6 +4,8 @@ export interface ApiMeta {
   total?: number;
   page?: number;
   limit?: number;
+  /** Optional per-status counts (e.g. print jobs queue) — array of { status, count } */
+  statusCounts?: Array<{ status: string; count: number }>;
 }
 
 export interface ApiResponse {
