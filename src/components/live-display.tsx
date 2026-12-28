@@ -1771,6 +1771,51 @@ export default function LiveDisplay() {
     }
   }, [shareInfo])
 
+  // ── Upload the composited TEMPLATE boomerang as a video share (idempotent) ──
+  // Uploads once; afterwards the QR scan page + emails can reference it.
+  // Prefers the composited template strip video (what the guest sees + downloads
+  // on the kiosk) and falls back to the raw whole-session clip. The composited
+  // render is small (~1-3 MB) so it fits within serverless body limits.
+  // Declared BEFORE finishSession so the finish path can await it safely.
+  const uploadBoomerangShare = useCallback(async (): Promise<string | null> => {
+    if (boomerangShareUrl) return boomerangShareUrl
+    // Give the preview/FINAL-stage build effect a beat to start the composited
+    // render (it runs after the next paint — the email flow awaits us in the
+    // same tick that enters FINAL, so the promise may not exist yet).
+    const waitStart = performance.now() + 5000
+    while (boomerangStripStateRef.current === 'idle' && performance.now() < waitStart) {
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    // Wait for the composited template render attempt (if one is in flight)
+    let stripBlob = boomerangStripBlob
+    if (!stripBlob && boomerangStripPromiseRef.current) {
+      try { stripBlob = await boomerangStripPromiseRef.current } catch { stripBlob = null }
+    }
+    const blob = stripBlob ?? boomerangBlob
+    if (!blob) return null
+    setBoomerangUploading(true)
+    try {
+      const videoDataUrl = await blobToDataUrl(blob)
+      const res = await fetch('/api/photo-shares', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mediaType: 'video', videoDataUrl, sessionId: activeSession?.id }),
+      })
+      const json = await res.json()
+      const payload = json?.data ?? json
+      if (!res.ok || !payload?.shareUrl) {
+        throw new Error(payload?.error || 'Boomerang upload failed')
+      }
+      setBoomerangShareUrl(payload.shareUrl)
+      return payload.shareUrl as string
+    } catch (err: any) {
+      toast.error(`Boomerang upload failed: ${err?.message || 'unknown error'}`, { duration: 5000 })
+      return null
+    } finally {
+      setBoomerangUploading(false)
+    }
+  }, [boomerangBlob, boomerangStripBlob, boomerangShareUrl, activeSession?.id])
+
   // ── Finish Session: archive composite to gallery + mark session COMPLETED ──
   const finishSession = useCallback(async () => {
     setShowFinishConfirm(false)
@@ -1852,10 +1897,30 @@ export default function LiveDisplay() {
       setFrameCountdown(null)
       setBoomerangShareUrl(null)
       setBoomerangUploading(false)
+      // Give the composited boomerang a last chance to reach the scan page:
+      // when finishing straight from the PREVIEW the strip build may still be
+      // in flight (or queued). Await it briefly, then best-effort upload.
+      // Both are failure-tolerant — session completion is never blocked.
+      try {
+        if (
+          boomerangStripStateRef.current === 'building' &&
+          boomerangStripPromiseRef.current
+        ) {
+          await Promise.race([
+            boomerangStripPromiseRef.current,
+            new Promise((resolve) => setTimeout(resolve, 12000)),
+          ])
+        }
+      } catch { /* never block finish on the boomerang */ }
+      try {
+        await uploadBoomerangShare()
+      } catch { /* best-effort — local/dev without storage simply skips */ }
       // Discard the composited template boomerang + revoke its blob URL
       setBoomerangStripBlob(null)
       updateStripState('idle')
       boomerangStripPromiseRef.current = null
+      // Reset the per-blob upload latch for the next guest
+      boomerangUploadFailedKeyRef.current = null
       if (boomerangStripUrl) {
         URL.revokeObjectURL(boomerangStripUrl)
         setBoomerangStripUrl(null)
@@ -1888,6 +1953,7 @@ export default function LiveDisplay() {
     setActiveSession,
     setSelectedTemplateIdInStore,
     setCurrentPage,
+    uploadBoomerangShare,
   ])
 
   // Show Finish Session when a session is active; in free mode only when a
@@ -2847,55 +2913,19 @@ export default function LiveDisplay() {
     setGuidedStage('CAPTURING')
   }, [activeSession?.id, retakePhotos])
 
-  // ── Upload the composited TEMPLATE boomerang as a video share (idempotent) ──
-  // Uploads once; afterwards the QR scan page + emails can reference it.
-  // Prefers the composited template strip video (what the guest sees + downloads
-  // on the kiosk) and falls back to the raw whole-session clip. The composited
-  // render is small (~1-3 MB) so it fits within serverless body limits.
-  const uploadBoomerangShare = useCallback(async (): Promise<string | null> => {
-    if (boomerangShareUrl) return boomerangShareUrl
-    // Give the FINAL-stage build effect a beat to start the composited render
-    // (it runs after the next paint — the email flow awaits us in the same tick
-    // that enters FINAL, so the promise may not exist yet).
-    const waitStart = performance.now() + 5000
-    while (boomerangStripStateRef.current === 'idle' && performance.now() < waitStart) {
-      await new Promise((r) => setTimeout(r, 100))
-    }
-    // Wait for the composited template render attempt (if one is in flight)
-    let stripBlob = boomerangStripBlob
-    if (!stripBlob && boomerangStripPromiseRef.current) {
-      try { stripBlob = await boomerangStripPromiseRef.current } catch { stripBlob = null }
-    }
-    const blob = stripBlob ?? boomerangBlob
-    if (!blob) return null
-    setBoomerangUploading(true)
-    try {
-      const videoDataUrl = await blobToDataUrl(blob)
-      const res = await fetch('/api/photo-shares', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mediaType: 'video', videoDataUrl, sessionId: activeSession?.id }),
-      })
-      const json = await res.json()
-      const payload = json?.data ?? json
-      if (!res.ok || !payload?.shareUrl) {
-        throw new Error(payload?.error || 'Boomerang upload failed')
-      }
-      setBoomerangShareUrl(payload.shareUrl)
-      return payload.shareUrl as string
-    } catch (err: any) {
-      toast.error(`Boomerang upload failed: ${err?.message || 'unknown error'}`, { duration: 5000 })
-      return null
-    } finally {
-      setBoomerangUploading(false)
-    }
-  }, [boomerangBlob, boomerangStripBlob, boomerangShareUrl, activeSession?.id])
-
-  // ── Build the composited TEMPLATE boomerang video when the FINAL stage is ──
-  //    reached: template design + each slot's ping-pong clip + QR + overlay.
-  //    Built once per FINAL entry (retakes reset the state). ──
+  // ── Build the composited TEMPLATE boomerang video when the preview or the
+  //    FINAL stage is reached: template design + each slot's ping-pong clip +
+  //    QR + overlay. Building at PREVIEW matters because the facilitator may
+  //    press Finish Session straight from the preview — the guest's scan page
+  //    and email must still carry the boomerang in that case. Built once per
+  //    stage entry (retakes reset the state to idle, which re-arms the build). ──
   useEffect(() => {
-    if (guidedStage !== 'FINAL') return
+    if (guidedStage !== 'FINAL' && guidedStage !== 'PREVIEW') return
+    // At PREVIEW let the QR digital-copy share attempt settle first so the
+    // boomerang embeds the QR whenever one is available (compositeImage is
+    // set once the share flow has finished — success or fallback).
+    if (guidedStage === 'PREVIEW' && creatingShare) return
+    if (guidedStage === 'PREVIEW' && !compositeImage) return
     if (boomerangStripState !== 'idle') return
     const slotCount = photoPlaceholders.length
     const slots = Array.from({ length: slotCount }, (_, i) => ({
@@ -2922,7 +2952,11 @@ export default function LiveDisplay() {
       targetDurationSeconds: 10,
     })
       .then((result) => result?.blob ?? null)
-      .catch(() => null)
+      .catch((err: unknown) => {
+        // Log so headless/kiosk render failures are diagnosable from Vercel logs
+        console.warn('[BoomerangStrip] render failed:', err)
+        return null
+      })
     boomerangStripPromiseRef.current = buildPromise
     ;(async () => {
       const blob = await buildPromise
@@ -2935,19 +2969,34 @@ export default function LiveDisplay() {
         updateStripState('failed')
       }
     })()
-  }, [guidedStage, boomerangStripState, frameBoomerangs, photoPlaceholders.length, selectedTemplate, shareQrDataUrl, updateStripState])
+  }, [guidedStage, boomerangStripState, frameBoomerangs, photoPlaceholders.length, selectedTemplate, shareQrDataUrl, creatingShare, compositeImage, updateStripState])
 
-  // ── Auto-upload the boomerang when the FINAL stage is reached so the QR ──
-  //    scan page always includes the boomerang (guests scan after finishing). ──
+  // ── Auto-upload the boomerang as soon as the preview or the FINAL stage is ──
+  //    reached so the QR scan page always includes the boomerang (guests scan
+  //    after finishing — including sessions finished straight from preview). ──
+  //    A per-blob failure latch stops the effect from retry-looping when the
+  //    upload endpoint keeps failing (e.g. storage outage or dev without
+  //    Supabase): one attempt per unique blob identity, and the direct email
+  //    path can still re-attempt explicitly via uploadBoomerangShare().
+  const boomerangUploadFailedKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    if (guidedStage !== 'FINAL') return
+    if (guidedStage !== 'FINAL' && guidedStage !== 'PREVIEW') return
     if (boomerangStripState === 'building') return // wait for the template render
     if (!boomerangBlob && !boomerangStripBlob) return
     if (boomerangShareUrl || boomerangUploading) return
+    const attemptKey = `${boomerangStripBlob?.size ?? 0}:${boomerangBlob?.size ?? 0}`
+    if (boomerangUploadFailedKeyRef.current === attemptKey) return // already tried this blob
+    // Latch SYNCHRONOUSLY before the request so concurrent effect runs
+    // (re-renders during the upload, React StrictMode double-mount) can't
+    // stack up parallel attempts. Cleared on success; a different blob
+    // (e.g. the composited strip replacing the raw clip) gets a fresh try.
+    boomerangUploadFailedKeyRef.current = attemptKey
     let cancelled = false
     ;(async () => {
       const url = await uploadBoomerangShare()
-      if (!cancelled && url) {
+      if (cancelled) return
+      if (url) {
+        boomerangUploadFailedKeyRef.current = null
         toast.success('Boomerang uploaded — the QR scan page now includes it', { duration: 2500 })
       }
     })()
