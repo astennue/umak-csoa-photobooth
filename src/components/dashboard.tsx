@@ -22,6 +22,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { useAppStore } from '@/lib/store'
+import { SystemHealthPanel } from '@/components/system-health-panel'
 import {
   Building2,
   Calendar,
@@ -882,6 +883,9 @@ export default function DashboardPage() {
           ))}
         </div>
       )}
+
+      {/* ── System Health (live subsystem readiness report) ────────────── */}
+      <SystemHealthPanel />
     </div>
   )
 }

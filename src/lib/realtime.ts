@@ -65,3 +65,26 @@ export async function broadcastQueueEntryUpdate(eventId: string, entryId: string
   await broadcastEvent('queue:entry', { eventId, entryId, status, name }, `event:${eventId}`)
   await broadcastEvent('queue:entry', { eventId, entryId, status, name }, 'live-display')
 }
+
+/**
+ * Non-broadcasting readiness probe for the System Health panel: can this
+ * deployment currently reach the WebSocket mini-service? Any HTTP response
+ * counts as reachable; a network-level failure (connection refused / timeout)
+ * counts as unreachable. Never throws.
+ */
+export async function getRealtimeStatus(): Promise<{ reachable: boolean; serviceUrl: string }> {
+  try {
+    const res = await fetch(REALTIME_SERVICE_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${API_TOKEN}`,
+      },
+      body: JSON.stringify({ event: 'health:probe', payload: {} }),
+      signal: AbortSignal.timeout(1500),
+    })
+    return { reachable: true, serviceUrl: REALTIME_SERVICE_URL }
+  } catch {
+    return { reachable: false, serviceUrl: REALTIME_SERVICE_URL }
+  }
+}

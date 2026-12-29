@@ -127,6 +127,29 @@ async function loadEmailConfig(): Promise<SmtpSettings> {
   return { smtpHost, smtpPort, smtpUser, smtpPass, fromName, fromEmail, resendApiKey, resendFrom }
 }
 
+/**
+ * Non-sending readiness report for the System Health panel.
+ * Reports which delivery paths are configured right now (SMTP row in
+ * EmailConfig table, Resend key in DB row or RESEND_API_KEY env) without
+ * touching any credentials in the response.
+ */
+export async function getEmailDeliveryStatus(): Promise<{
+  smtpConfigured: boolean
+  resendConfigured: boolean
+}> {
+  let smtpConfigured = false
+  let resendConfigured = false
+  try {
+    const s = await loadEmailConfig()
+    smtpConfigured = Boolean(s.smtpHost && s.smtpUser && s.smtpPass)
+    const key = (s.resendApiKey && s.resendApiKey.trim()) || process.env.RESEND_API_KEY
+    resendConfigured = Boolean(key && key.trim() !== '' && key !== 're_xxxxx')
+  } catch {
+    // Config table unavailable — both report unconfigured; caller shows degraded.
+  }
+  return { smtpConfigured, resendConfigured }
+}
+
 // ─── dataUrl parsing ──────────────────────────────────────────────────────
 function parseDataUrl(dataUrl: string): { buffer: Buffer; mimeType: string; extension: string } {
   const matches = dataUrl.match(/^data:(image\/[a-zA-Z+.-]+);base64,(.+)$/)
