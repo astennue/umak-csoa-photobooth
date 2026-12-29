@@ -483,6 +483,49 @@ export default function LiveDisplay() {
     }
   }, [activeSession?.guestEmail])
 
+  // ── Device heartbeat (industry-tier device management) ──
+  // When this screen is bound to a registered device (via ?device=<id> in the
+  // URL, remembered in localStorage), ping the heartbeat API every 30 seconds
+  // so the Devices page shows a true LIVE connection. Status: BUSY while a
+  // session is in progress, ONLINE when idle.
+  const [heartbeatDeviceId, setHeartbeatDeviceId] = useState<string | null>(null)
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href)
+      const param = url.searchParams.get('device')
+      if (param) {
+        localStorage.setItem('pb_bound_device_id', param)
+        setHeartbeatDeviceId(param)
+      } else {
+        setHeartbeatDeviceId(localStorage.getItem('pb_bound_device_id'))
+      }
+    } catch {
+      // localStorage/URL unavailable — heartbeat stays disabled
+    }
+  }, [])
+  const heartbeatStatusRef = useRef<'ONLINE' | 'BUSY'>('ONLINE')
+  useEffect(() => {
+    heartbeatStatusRef.current = guidedStage && guidedStage !== 'FINAL' ? 'BUSY' : 'ONLINE'
+  }, [guidedStage])
+  useEffect(() => {
+    if (!heartbeatDeviceId) return
+    let cancelled = false
+    const ping = async () => {
+      try {
+        await fetch('/api/devices/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ deviceId: heartbeatDeviceId, status: heartbeatStatusRef.current }),
+        })
+      } catch {
+        // best-effort — heartbeat failures are non-fatal
+      }
+    }
+    ping()
+    const interval = setInterval(() => { if (!cancelled) ping() }, 30_000)
+    return () => { cancelled = true; clearInterval(interval) }
+  }, [heartbeatDeviceId])
+
   // ── Load remembered print prefs whenever the template (or free mode) changes ──
   useEffect(() => {
     const prefs = loadPrintPrefs(selectedTemplate?.id ?? null)

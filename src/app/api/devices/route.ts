@@ -4,6 +4,14 @@ import { successResponse, errorResponse, paginateRequest, getSearchParams } from
 import { getAuthContext, canAccessOrg, isFacilitator, getOrgScope } from '@/lib/auth';
 import { recordAudit } from '@/lib/audit';
 
+const HEARTBEAT_STALE_MS = 2 * 60 * 1000;
+
+/** Derived liveness from the last heartbeat: LIVE (<2 min) / STALE (older) / NEVER. */
+function connectionState(lastHeartbeat: Date | null): 'LIVE' | 'STALE' | 'NEVER' {
+  if (!lastHeartbeat) return 'NEVER';
+  return Date.now() - new Date(lastHeartbeat).getTime() < HEARTBEAT_STALE_MS ? 'LIVE' : 'STALE';
+}
+
 export async function GET(request: NextRequest) {
   try {
     const ctx = await getAuthContext();
@@ -39,7 +47,13 @@ export async function GET(request: NextRequest) {
       db.device.count({ where }),
     ]);
 
-    return successResponse(items, 200, { total, page, limit });
+    // Additive derived liveness fields — the stored status field is untouched.
+    const withConnection = items.map((d) => ({
+      ...d,
+      connectionState: connectionState(d.lastHeartbeat),
+    }));
+
+    return successResponse(withConnection, 200, { total, page, limit });
   } catch (err: any) {
     return errorResponse(err.message, 500);
   }

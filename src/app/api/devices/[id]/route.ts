@@ -32,7 +32,14 @@ export async function GET(
       return errorResponse('You can only view devices in your organization', 403);
     }
 
-    return successResponse(device);
+    // Additive derived liveness — stored status field is untouched.
+    const connectionState = device.lastHeartbeat
+      ? Date.now() - new Date(device.lastHeartbeat).getTime() < 2 * 60 * 1000
+        ? 'LIVE'
+        : 'STALE'
+      : 'NEVER';
+
+    return successResponse({ ...device, connectionState });
   } catch (err: any) {
     return errorResponse(err.message, 500);
   }
