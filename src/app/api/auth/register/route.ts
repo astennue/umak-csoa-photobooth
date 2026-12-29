@@ -4,8 +4,14 @@ import { db } from '@/lib/db'
 import { successResponse, errorResponse } from '@/lib/api-utils'
 import { getAuthContext, isSuperAdmin, isOrgAdmin, isFacilitator } from '@/lib/auth'
 import { encrypt } from '@/lib/crypto'
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 
 export async function POST(request: NextRequest) {
+  // Rate limit: account creation is a privileged but still write-heavy path —
+  // guard against scripted hammering even from an authenticated session.
+  const rl = checkRateLimit(request, { key: 'auth-register:post', limit: 10, windowMs: 60_000 })
+  if (!rl.ok) return rateLimitResponse(rl)
+
   try {
     const ctx = await getAuthContext()
     if (!ctx.userId) {

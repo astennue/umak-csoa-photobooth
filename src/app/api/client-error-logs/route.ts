@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 
 /**
  * Client-side error report sink (used by AppErrorBoundary).
@@ -11,6 +12,12 @@ import { NextResponse } from 'next/server'
  * Payload size is capped so a runaway report cannot abuse the function.
  */
 export async function POST(req: Request) {
+  // This is the ONLY unauthenticated write endpoint in the app (by design, so
+  // guest/kiosk devices can always report crashes) — rate limit it so a
+  // runaway client cannot flood Vercel logs with error reports.
+  const rl = checkRateLimit(req, { key: 'client-error-logs:post', limit: 30, windowMs: 60_000 })
+  if (!rl.ok) return rateLimitResponse(rl)
+
   try {
     const body = await req.json().catch(() => null)
     if (body && typeof body === 'object') {

@@ -1,5 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 
+/**
+ * Per-response correlation id (industry-standard request tracing).
+ * Written into every JSON API response as X-Request-Id so a support request
+ * mentioning an id can be traced against server logs and client reports.
+ */
+function generateRequestId(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
 export interface ApiMeta {
   total?: number;
   page?: number;
@@ -40,13 +53,19 @@ export function successResponse(data: any, status = 200, extra?: ApiMeta): NextR
     if (extra.page !== undefined) response.page = extra.page;
     if (extra.limit !== undefined) response.limit = extra.limit;
   }
-  return NextResponse.json(response, { status });
+  return NextResponse.json(response, {
+    status,
+    headers: { 'X-Request-Id': generateRequestId() },
+  });
 }
 
 export function errorResponse(error: string, status = 400): NextResponse {
   return NextResponse.json(
     { success: false, error },
-    { status }
+    {
+      status,
+      headers: { 'X-Request-Id': generateRequestId() },
+    }
   );
 }
 

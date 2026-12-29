@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { successResponse, errorResponse } from '@/lib/api-utils'
 import { getAuthContext } from '@/lib/auth'
 import { sendMail } from '@/lib/mailer'
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 
 /**
  * POST /api/email/send
@@ -23,6 +24,11 @@ import { sendMail } from '@/lib/mailer'
  * correctly surfaced in the UI.
  */
 export async function POST(request: NextRequest) {
+  // Rate limit: outbound email delivery is the most abuse-worthy resource in
+  // the system — cap per-client sends to a generous operator-safe ceiling.
+  const rl = checkRateLimit(request, { key: 'email-send:post', limit: 10, windowMs: 60_000 })
+  if (!rl.ok) return rateLimitResponse(rl)
+
   try {
     const ctx = await getAuthContext()
     if (!ctx.userId) {

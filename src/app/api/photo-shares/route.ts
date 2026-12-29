@@ -4,6 +4,7 @@ import { getAuthContext } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { uploadFile, isSupabaseConfigured } from '@/lib/supabase-storage'
 import { randomUUID } from 'crypto'
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 
 /**
  * POST /api/photo-shares — create a digital-copy share (photo or boomerang video).
@@ -22,6 +23,11 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024 // 8 MB
 const MAX_VIDEO_BYTES = 25 * 1024 * 1024 // 25 MB
 
 export async function POST(request: NextRequest) {
+  // Rate limit: base64 media uploads are expensive (up to 25 MB payloads) —
+  // a runaway client loop or abusive script must not flood the storage/log pipeline.
+  const rl = checkRateLimit(request, { key: 'photo-shares:post', limit: 20, windowMs: 60_000 })
+  if (!rl.ok) return rateLimitResponse(rl)
+
   try {
     const ctx = await getAuthContext()
     if (!ctx.userId) {
