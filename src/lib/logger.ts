@@ -36,7 +36,6 @@ export function logEvent(level: LogLevel, event: string, fields?: Record<string,
         entry[key] = '[redacted]'
       }
     }
-    // eslint-disable-next-line no-console
     console[LEVEL_TO_CONSOLE[level]](JSON.stringify(entry))
   } catch {
     // Logging must never throw.
