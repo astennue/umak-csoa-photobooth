@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse, paginateRequest, getSearchParams } from '@/lib/api-utils';
 import { getAuthContext, isSuperAdmin, getOrgScope } from '@/lib/auth';
+import { recordAudit } from '@/lib/audit';
 
 export async function GET(request: NextRequest) {
   try {
@@ -73,6 +74,21 @@ export async function POST(request: NextRequest) {
         email: email?.trim() || null,
         phone: phone?.trim() || null,
         active: typeof active === 'boolean' ? active : true,
+      },
+    });
+
+    await recordAudit({
+      ctx,
+      action: 'CREATE',
+      entityType: 'Organization',
+      entityId: org.id,
+      organizationId: org.id,
+      details: {
+        name: org.name,
+        description: org.description,
+        email: org.email,
+        phone: org.phone,
+        active: org.active,
       },
     });
 

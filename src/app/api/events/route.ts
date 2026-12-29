@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse, paginateRequest, getSearchParams } from '@/lib/api-utils';
 import { getAuthContext, getOrgScope, isFacilitator } from '@/lib/auth';
+import { recordAudit } from '@/lib/audit';
 
 export async function GET(request: NextRequest) {
   try {
@@ -111,6 +112,24 @@ export async function POST(request: NextRequest) {
         maxSessions: typeof maxSessions === 'number' && maxSessions > 0 ? maxSessions : 100,
       },
       include: { organization: { select: { id: true, name: true } } },
+    });
+
+    await recordAudit({
+      ctx,
+      action: 'CREATE',
+      entityType: 'Event',
+      entityId: event.id,
+      organizationId: effectiveOrgId,
+      eventId: event.id,
+      details: {
+        name: event.name,
+        status: event.status,
+        location: event.location,
+        startDate: event.startDate,
+        endDate: event.endDate,
+        maxSessions: event.maxSessions,
+        organization: org.name,
+      },
     });
 
     return successResponse(event, 201);

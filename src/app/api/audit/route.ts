@@ -35,7 +35,12 @@ export async function GET(request: NextRequest) {
         skip,
         take: limit,
         orderBy: { createdAt: 'desc' },
-        include: { user: { select: { id: true, name: true, email: true, role: true } } },
+        include: {
+          user: { select: { id: true, name: true, email: true, role: true } },
+          organization: { select: { id: true, name: true } },
+          auditLogEvent: { select: { id: true, name: true } },
+          auditLogSession: { select: { id: true, guestName: true, guestEmail: true } },
+        },
       }),
       db.auditLog.count({ where }),
     ]);
@@ -66,6 +71,12 @@ export async function GET(request: NextRequest) {
         performedByName: info?.name ?? null,
         performedByEmail: info?.email ?? null,
         performedByRole: info?.role ?? null,
+        // Human-readable context resolved from the related rows so the UI can
+        // show names instead of raw UUIDs.
+        organizationName: item.organization?.name ?? null,
+        eventName: item.auditLogEvent?.name ?? null,
+        sessionGuestName: item.auditLogSession?.guestName ?? null,
+        sessionGuestEmail: item.auditLogSession?.guestEmail ?? null,
       };
     });
 

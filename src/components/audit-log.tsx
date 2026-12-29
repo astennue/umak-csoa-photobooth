@@ -14,6 +14,12 @@ import {
   Trash2,
   UserPlus,
   FileJson,
+  Megaphone,
+  Printer,
+  LogIn,
+  Copy,
+  Check,
+  Terminal,
 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -58,6 +64,10 @@ interface AuditItem {
   performedByName?: string | null
   performedByEmail?: string | null
   performedByRole?: string | null
+  organizationName?: string | null
+  eventName?: string | null
+  sessionGuestName?: string | null
+  sessionGuestEmail?: string | null
   createdAt: string
 }
 
@@ -93,6 +103,45 @@ const ACTION_CONFIG: Record<string, { label: string; badgeClass: string; icon: R
     badgeClass: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 border-cyan-500/20',
     icon: UserPlus,
   },
+  QUEUE_CALLED: {
+    label: 'Queue Called',
+    badgeClass: 'bg-teal-500/15 text-teal-700 dark:text-teal-400 border-teal-500/20',
+    icon: Megaphone,
+  },
+  PRINT_JOB_CREATED: {
+    label: 'Print Job',
+    badgeClass: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-400 border-indigo-500/20',
+    icon: Printer,
+  },
+  LOGIN: {
+    label: 'Login',
+    badgeClass: 'bg-violet-500/15 text-violet-700 dark:text-violet-400 border-violet-500/20',
+    icon: LogIn,
+  },
+}
+
+/** Small inline copy-to-clipboard button used in the technical details section. */
+function CopyBtn({ value }: { value: string | null | undefined }) {
+  const [copied, setCopied] = useState(false)
+  if (!value) return null
+  return (
+    <button
+      type="button"
+      aria-label="Copy value"
+      className="inline-flex items-center text-muted-foreground hover:text-foreground transition-colors shrink-0"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value)
+          setCopied(true)
+          setTimeout(() => setCopied(false), 1500)
+        } catch {
+          // clipboard unavailable — ignore
+        }
+      }}
+    >
+      {copied ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+    </button>
+  )
 }
 
 export default function AuditLogPage() {
@@ -189,6 +238,44 @@ export default function AuditLogPage() {
       return JSON.stringify(JSON.parse(str), null, 2)
     } catch {
       return str
+    }
+  }
+
+  function parseDetails(str: string | null): Record<string, unknown> | null {
+    if (!str) return null
+    try {
+      const parsed = JSON.parse(str)
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+    } catch {
+      return null
+    }
+  }
+
+  // Human-readable "what happened" summary built from the action + entity + details JSON.
+  function buildSummary(log: AuditItem): string {
+    const d = parseDetails(log.details)
+    const name = (d?.name as string) || ((d?.deleted as Record<string, unknown>)?.name as string) || ''
+    const label = getActionConfig(log.action).label
+    switch (log.action) {
+      case 'CREATE':
+        return `Created ${log.entityType}${name ? ` "${name}"` : ''}`
+      case 'UPDATE': {
+        const changed = d?.changed as Record<string, unknown> | undefined
+        const fields = changed ? Object.keys(changed) : []
+        return `Updated ${log.entityType}${name ? ` "${name}"` : ''}${fields.length ? ` (${fields.join(', ')})` : ''}`
+      }
+      case 'DELETE':
+        return `Deleted ${log.entityType}${name ? ` "${name}"` : ''}`
+      case 'QUEUE_ADD':
+        return `Added${name ? ` "${name}"` : ' guest'} to queue${d?.position ? ` at position ${d.position}` : ''}`
+      case 'QUEUE_CALLED':
+        return `Called${name ? ` "${name}"` : ' next guest'}${d?.position ? ` (position ${d.position})` : ''}`
+      case 'PRINT_JOB_CREATED':
+        return `Created print job${d?.copies ? ` (${d.copies} cop${Number(d.copies) === 1 ? 'y' : 'ies'})` : ''}`
+      case 'LOGIN':
+        return 'Signed in'
+      default:
+        return `${label} — ${log.entityType}`
     }
   }
 
@@ -350,7 +437,6 @@ export default function AuditLogPage() {
                   {logs.map((log) => {
                     const actionCfg = getActionConfig(log.action)
                     const ActionIcon = actionCfg.icon
-                    const parsedDetails = tryParseJson(log.details)
 
                     return (
                       <TableRow
@@ -383,13 +469,9 @@ export default function AuditLogPage() {
                           </div>
                         </TableCell>
                         <TableCell className="max-w-[300px]">
-                          {parsedDetails ? (
-                            <p className="text-xs text-muted-foreground font-mono truncate">
-                              {parsedDetails.substring(0, 100)}{parsedDetails.length > 100 ? '...' : ''}
-                            </p>
-                          ) : (
-                            <span className="text-xs text-muted-foreground italic">No details</span>
-                          )}
+                          <p className="text-xs text-muted-foreground truncate">
+                            {buildSummary(log)}
+                          </p>
                         </TableCell>
                         <TableCell className="text-sm">
                           {log.performedByName || log.performedBy || (
@@ -482,7 +564,7 @@ export default function AuditLogPage() {
 
       {/* Detail Dialog */}
       <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
-        <DialogContent className="sm:max-w-[600px]">
+        <DialogContent className="sm:max-w-[640px]">
           {selectedLog && (
             <>
               <DialogHeader>
@@ -491,10 +573,19 @@ export default function AuditLogPage() {
                   Audit Log Detail
                 </DialogTitle>
                 <DialogDescription>
-                  Full details for this audit log entry.
+                  What happened, with full technical trace below.
                 </DialogDescription>
               </DialogHeader>
               <div className="space-y-4">
+                {/* Human-readable summary */}
+                <div className="rounded-lg border bg-muted/40 p-3">
+                  <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                    What happened
+                  </span>
+                  <p className="text-sm font-medium mt-1">{buildSummary(selectedLog)}</p>
+                </div>
+
+                {/* Human-readable context */}
                 <div className="grid grid-cols-2 gap-4 text-sm">
                   <div>
                     <span className="text-muted-foreground">Timestamp</span>
@@ -519,47 +610,95 @@ export default function AuditLogPage() {
                     </div>
                   </div>
                   <div>
-                    <span className="text-muted-foreground">Entity Type</span>
-                    <p className="font-medium">{selectedLog.entityType}</p>
-                  </div>
-                  <div>
-                    <span className="text-muted-foreground">Entity ID</span>
-                    <p className="font-medium font-mono text-xs break-all">{selectedLog.entityId || 'N/A'}</p>
-                  </div>
-                  <div>
                     <span className="text-muted-foreground">Performed By</span>
                     <p className="font-medium">
                       {selectedLog.performedByName || selectedLog.performedBy || 'System'}
                     </p>
-                    {selectedLog.performedByEmail && (
-                      <p className="text-xs text-muted-foreground">{selectedLog.performedByEmail}</p>
+                    {selectedLog.performedByRole && (
+                      <p className="text-xs text-muted-foreground">
+                        {selectedLog.performedByRole.replaceAll('_', ' ')}
+                        {selectedLog.performedByEmail ? ` · ${selectedLog.performedByEmail}` : ''}
+                      </p>
                     )}
                   </div>
                   <div>
-                    <span className="text-muted-foreground">Organization ID</span>
-                    <p className="font-medium font-mono text-xs break-all">{selectedLog.organizationId || 'N/A'}</p>
+                    <span className="text-muted-foreground">Entity Type</span>
+                    <p className="font-medium">{selectedLog.entityType}</p>
                   </div>
                   <div>
-                    <span className="text-muted-foreground">Event ID</span>
-                    <p className="font-medium font-mono text-xs break-all">{selectedLog.eventId || 'N/A'}</p>
+                    <span className="text-muted-foreground">Organization</span>
+                    <p className="font-medium">
+                      {selectedLog.organizationName || (
+                        <span className="text-muted-foreground italic">N/A</span>
+                      )}
+                    </p>
                   </div>
                   <div>
-                    <span className="text-muted-foreground">Session ID</span>
-                    <p className="font-medium font-mono text-xs break-all">{selectedLog.sessionId || 'N/A'}</p>
+                    <span className="text-muted-foreground">Event</span>
+                    <p className="font-medium">
+                      {selectedLog.eventName || (
+                        <span className="text-muted-foreground italic">N/A</span>
+                      )}
+                    </p>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-muted-foreground">Session</span>
+                    <p className="font-medium">
+                      {selectedLog.sessionGuestName ? (
+                        <>
+                          {selectedLog.sessionGuestName}
+                          {selectedLog.sessionGuestEmail && (
+                            <span className="text-xs text-muted-foreground"> · {selectedLog.sessionGuestEmail}</span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground italic">N/A</span>
+                      )}
+                    </p>
                   </div>
                 </div>
 
-                {/* Details JSON */}
-                {selectedLog.details && (
-                  <div className="space-y-2">
-                    <span className="text-sm text-muted-foreground">Details</span>
-                    <ScrollArea className="max-h-64">
-                      <pre className="bg-muted rounded-lg p-4 text-xs font-mono overflow-x-auto whitespace-pre-wrap break-all">
-                        {tryParseJson(selectedLog.details)}
-                      </pre>
-                    </ScrollArea>
+                {/* Technical details */}
+                <div className="space-y-2 rounded-lg border">
+                  <div className="flex items-center gap-1.5 px-3 pt-3">
+                    <Terminal className="size-3.5 text-muted-foreground" />
+                    <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      Technical Details
+                    </span>
                   </div>
-                )}
+                  <div className="grid grid-cols-1 gap-2 px-3 pb-3 text-xs">
+                    {([
+                      ['Entity ID', selectedLog.entityId],
+                      ['Organization ID', selectedLog.organizationId],
+                      ['Event ID', selectedLog.eventId],
+                      ['Session ID', selectedLog.sessionId],
+                      ['Performed By ID', selectedLog.performedByName ? null : selectedLog.performedBy],
+                      ['Audit Entry ID', selectedLog.id],
+                    ] as [string, string | null][]).map(([label, value]) =>
+                      value ? (
+                        <div key={label} className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground shrink-0">{label}</span>
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-mono truncate" title={value}>{value}</span>
+                            <CopyBtn value={value} />
+                          </span>
+                        </div>
+                      ) : null
+                    )}
+                  </div>
+                  {selectedLog.details && (
+                    <div className="relative border-t">
+                      <div className="absolute right-2 top-2">
+                        <CopyBtn value={tryParseJson(selectedLog.details)} />
+                      </div>
+                      <ScrollArea className="max-h-56">
+                        <pre className="bg-muted rounded-b-lg p-3 pr-10 text-xs font-mono overflow-x-auto whitespace-pre-wrap break-all">
+                          {tryParseJson(selectedLog.details)}
+                        </pre>
+                      </ScrollArea>
+                    </div>
+                  )}
+                </div>
               </div>
             </>
           )}

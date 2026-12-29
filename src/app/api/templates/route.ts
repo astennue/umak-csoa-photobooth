@@ -3,6 +3,7 @@ import { db } from '@/lib/db';
 import { successResponse, errorResponse, paginateRequest, getSearchParams } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg, isFacilitator, getOrgScope } from '@/lib/auth';
 import { sanitizePlaceholdersJson } from '@/lib/placeholder-sanitize';
+import { recordAudit } from '@/lib/audit';
 
 // ── Placeholders sanitization moved to src/lib/placeholder-sanitize.ts (shared with the PUT endpoint) ──
 
@@ -115,6 +116,28 @@ export async function POST(request: NextRequest) {
         active: typeof active === 'boolean' ? active : true,
       },
       include: { event: { select: { id: true, name: true } } },
+    });
+
+    await recordAudit({
+      ctx,
+      action: 'CREATE',
+      entityType: 'Template',
+      entityId: template.id,
+      organizationId: event.organizationId,
+      eventId: event.id,
+      details: {
+        name: template.name,
+        description: template.description,
+        captureMode: template.captureMode,
+        captureDelay: template.captureDelay,
+        retakeLimit: template.retakeLimit,
+        includeGif: template.includeGif,
+        printAuto: template.printAuto,
+        emailAuto: template.emailAuto,
+        qrCode: template.qrCode,
+        active: template.active,
+        event: event.name,
+      },
     });
 
     return successResponse(template, 201);

@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg, isFacilitator } from '@/lib/auth';
+import { recordAudit, auditChangedFields } from '@/lib/audit';
 
 const VALID_TYPES = ['PHOTOBOOTH', 'PRINTER', 'KIOSK'];
 const VALID_STATUSES = ['ONLINE', 'OFFLINE', 'BUSY', 'ERROR'];
@@ -102,6 +103,23 @@ export async function PUT(
       include: { event: { select: { id: true, name: true } } },
     });
 
+    await recordAudit({
+      ctx,
+      action: 'UPDATE',
+      entityType: 'Device',
+      entityId: id,
+      organizationId: existing.event.organizationId,
+      eventId: device.eventId,
+      details: {
+        name: device.name,
+        changed: auditChangedFields(
+          existing as unknown as Record<string, unknown>,
+          device as unknown as Record<string, unknown>,
+          ['name', 'type', 'status', 'ipAddress', 'firmware', 'eventId']
+        ),
+      },
+    });
+
     return successResponse(device);
   } catch (err: any) {
     return errorResponse(err.message, 500);
@@ -139,6 +157,25 @@ export async function DELETE(
     }
 
     await db.device.delete({ where: { id } });
+
+    await recordAudit({
+      ctx,
+      action: 'DELETE',
+      entityType: 'Device',
+      entityId: id,
+      organizationId: existing.event.organizationId,
+      eventId: existing.eventId,
+      details: {
+        deleted: {
+          name: existing.name,
+          type: existing.type,
+          status: existing.status,
+          ipAddress: existing.ipAddress,
+          firmware: existing.firmware,
+        },
+      },
+    });
+
     return successResponse({ deleted: true });
   } catch (err: any) {
     return errorResponse(err.message, 500);

@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg } from '@/lib/auth';
+import { recordAudit } from '@/lib/audit';
 import { sendMail } from '@/lib/mailer';
 
 /** Sentinel error for expected conflicts inside the transaction. */
@@ -74,6 +75,21 @@ export async function POST(request: NextRequest) {
       });
     }, {
       isolationLevel: 'Serializable',
+    });
+
+    await recordAudit({
+      ctx,
+      action: 'QUEUE_CALLED',
+      entityType: 'QueueEntry',
+      entityId: entry.id,
+      organizationId: event.organizationId,
+      eventId: event.id,
+      sessionId: entry.sessionId,
+      details: {
+        name: entry.name,
+        position: entry.position,
+        event: event.name,
+      },
     });
 
     // Best-effort email notification: if the next guest registered an email,

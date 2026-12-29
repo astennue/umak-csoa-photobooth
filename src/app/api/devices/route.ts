@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse, paginateRequest, getSearchParams } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg, isFacilitator, getOrgScope } from '@/lib/auth';
+import { recordAudit } from '@/lib/audit';
 
 export async function GET(request: NextRequest) {
   try {
@@ -96,6 +97,23 @@ export async function POST(request: NextRequest) {
         firmware: firmware?.trim() || null,
       },
       include: { event: { select: { id: true, name: true } } },
+    });
+
+    await recordAudit({
+      ctx,
+      action: 'CREATE',
+      entityType: 'Device',
+      entityId: device.id,
+      organizationId: event.organizationId,
+      eventId: event.id,
+      details: {
+        name: device.name,
+        type: device.type,
+        status: device.status,
+        ipAddress: device.ipAddress,
+        firmware: device.firmware,
+        event: event.name,
+      },
     });
 
     return successResponse(device, 201);

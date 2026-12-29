@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server'
 import { successResponse, errorResponse } from '@/lib/api-utils'
 import { getAuthContext, isSuperAdmin, isOrgAdmin } from '@/lib/auth'
 import { db } from '@/lib/db'
+import { recordAudit } from '@/lib/audit'
 
 /**
  * GET /api/settings/app — read app-level settings (auth required).
@@ -148,6 +149,20 @@ export async function PUT(request: NextRequest) {
         create: { key: item.key, value: item.value },
       })
     }
+
+    await recordAudit({
+      ctx,
+      action: 'UPDATE',
+      entityType: 'Setting',
+      entityId: 'app_settings',
+      details: {
+        provider: 'app',
+        updated: pending.reduce<Record<string, string>>((acc, item) => {
+          acc[item.key] = item.value
+          return acc
+        }, {}),
+      },
+    })
 
     return successResponse({
       ...(photoShareExpirationHours !== undefined && { photoShareExpirationHours }),

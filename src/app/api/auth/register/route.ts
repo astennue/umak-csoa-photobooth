@@ -5,6 +5,7 @@ import { successResponse, errorResponse } from '@/lib/api-utils'
 import { getAuthContext, isSuperAdmin, isOrgAdmin, isFacilitator } from '@/lib/auth'
 import { encrypt } from '@/lib/crypto'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
+import { recordAudit } from '@/lib/audit'
 
 export async function POST(request: NextRequest) {
   // Rate limit: account creation is a privileged but still write-heavy path —
@@ -101,6 +102,20 @@ export async function POST(request: NextRequest) {
         active: true,
         createdAt: true,
         updatedAt: true,
+      },
+    })
+
+    await recordAudit({
+      ctx,
+      action: 'CREATE',
+      entityType: 'User',
+      entityId: user.id,
+      organizationId: user.organizationId,
+      details: {
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        active: user.active,
       },
     })
 

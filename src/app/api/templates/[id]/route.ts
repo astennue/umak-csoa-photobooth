@@ -3,6 +3,7 @@ import { db } from '@/lib/db';
 import { successResponse, errorResponse } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg, isFacilitator } from '@/lib/auth';
 import { sanitizePlaceholdersJson } from '@/lib/placeholder-sanitize';
+import { recordAudit, auditChangedFields } from '@/lib/audit';
 
 export async function GET(
   request: NextRequest,
@@ -118,6 +119,25 @@ export async function PUT(
       include: { event: { select: { id: true, name: true } } },
     });
 
+    await recordAudit({
+      ctx,
+      action: 'UPDATE',
+      entityType: 'Template',
+      entityId: id,
+      organizationId: existing.event.organizationId,
+      eventId: template.eventId,
+      details: {
+        name: template.name,
+        changed: auditChangedFields(
+          existing as unknown as Record<string, unknown>,
+          template as unknown as Record<string, unknown>,
+          ['name', 'description', 'layout', 'captureMode', 'captureDelay', 'includeGif', 'printAuto', 'emailAuto', 'qrCode', 'retakeLimit', 'emailStatic', 'emailBoomerang', 'active', 'stripImageUrl', 'frameUrl', 'overlayUrl']
+        ),
+        placeholdersChanged: placeholders !== undefined,
+        settingsChanged: settings !== undefined,
+      },
+    });
+
     return successResponse(template);
   } catch (err: any) {
     return errorResponse(err.message, 500);
@@ -155,6 +175,24 @@ export async function DELETE(
     }
 
     await db.template.delete({ where: { id } });
+
+    await recordAudit({
+      ctx,
+      action: 'DELETE',
+      entityType: 'Template',
+      entityId: id,
+      organizationId: existing.event.organizationId,
+      eventId: existing.eventId,
+      details: {
+        deleted: {
+          name: existing.name,
+          description: existing.description,
+          captureMode: existing.captureMode,
+          active: existing.active,
+        },
+      },
+    });
+
     return successResponse({ deleted: true });
   } catch (err: any) {
     return errorResponse(err.message, 500);

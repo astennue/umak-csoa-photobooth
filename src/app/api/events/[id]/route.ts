@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg, isSuperAdmin } from '@/lib/auth';
+import { recordAudit, auditChangedFields } from '@/lib/audit';
 
 const VALID_STATUSES = ['DRAFT', 'ACTIVE', 'PAUSED', 'COMPLETED', 'CANCELLED'];
 const STATUS_TRANSITIONS: Record<string, string[]> = {
@@ -101,6 +102,23 @@ export async function PUT(
       include: { organization: { select: { id: true, name: true } } },
     });
 
+    await recordAudit({
+      ctx,
+      action: 'UPDATE',
+      entityType: 'Event',
+      entityId: id,
+      organizationId: existing.organizationId,
+      eventId: id,
+      details: {
+        name: event.name,
+        changed: auditChangedFields(
+          existing as unknown as Record<string, unknown>,
+          event as unknown as Record<string, unknown>,
+          ['name', 'description', 'location', 'startDate', 'endDate', 'status', 'maxSessions', 'organizationId']
+        ),
+      },
+    });
+
     return successResponse(event);
   } catch (err: any) {
     return errorResponse(err.message, 500);
@@ -129,7 +147,23 @@ export async function DELETE(
       return errorResponse('Only Super Admins can delete events', 403);
     }
 
-    await db.event.delete({ where: { id } });
+    const deletedEvent = await db.event.delete({ where: { id } });
+
+    await recordAudit({
+      ctx,
+      action: 'DELETE',
+      entityType: 'Event',
+      entityId: id,
+      details: {
+        deleted: {
+          name: deletedEvent.name,
+          status: deletedEvent.status,
+          location: deletedEvent.location,
+          startDate: deletedEvent.startDate,
+        },
+      },
+    });
+
     return successResponse({ deleted: true });
   } catch (err: any) {
     return errorResponse(err.message, 500);

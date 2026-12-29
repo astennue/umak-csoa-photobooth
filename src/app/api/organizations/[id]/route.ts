@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse } from '@/lib/api-utils';
 import { getAuthContext, isSuperAdmin, canAccessOrg } from '@/lib/auth';
+import { recordAudit, auditChangedFields } from '@/lib/audit';
 
 export async function GET(
   request: NextRequest,
@@ -74,6 +75,22 @@ export async function PUT(
       },
     });
 
+    await recordAudit({
+      ctx,
+      action: 'UPDATE',
+      entityType: 'Organization',
+      entityId: id,
+      organizationId: id,
+      details: {
+        name: org.name,
+        changed: auditChangedFields(
+          existing as unknown as Record<string, unknown>,
+          org as unknown as Record<string, unknown>,
+          ['name', 'description', 'logoUrl', 'email', 'phone', 'active']
+        ),
+      },
+    });
+
     return successResponse(org);
   } catch (err: any) {
     if (err.code === 'P2002') {
@@ -106,6 +123,22 @@ export async function DELETE(
     }
 
     await db.organization.delete({ where: { id } });
+
+    await recordAudit({
+      ctx,
+      action: 'DELETE',
+      entityType: 'Organization',
+      entityId: id,
+      details: {
+        deleted: {
+          name: existing.name,
+          email: existing.email,
+          phone: existing.phone,
+          active: existing.active,
+        },
+      },
+    });
+
     return successResponse({ deleted: true });
   } catch (err: any) {
     return errorResponse(err.message, 500);

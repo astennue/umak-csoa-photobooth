@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { successResponse, errorResponse, getSearchParams } from '@/lib/api-utils';
 import { getAuthContext, canAccessOrg, getOrgScope } from '@/lib/auth';
+import { recordAudit } from '@/lib/audit';
 
 export async function GET(request: NextRequest) {
   try {
@@ -105,6 +106,23 @@ export async function POST(request: NextRequest) {
       });
     }, {
       isolationLevel: 'Serializable',
+    });
+
+    await recordAudit({
+      ctx,
+      action: 'QUEUE_ADD',
+      entityType: 'QueueEntry',
+      entityId: entry.id,
+      organizationId: event.organizationId,
+      eventId: event.id,
+      sessionId: entry.sessionId,
+      details: {
+        name: entry.name,
+        position: entry.position,
+        event: event.name,
+        hasEmail: !!entry.email,
+        hasPhone: !!entry.phone,
+      },
     });
 
     return successResponse(entry, 201);

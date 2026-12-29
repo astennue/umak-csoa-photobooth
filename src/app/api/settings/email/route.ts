@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server'
 import { getAuthContext, isFacilitator } from '@/lib/auth'
 import { successResponse, errorResponse } from '@/lib/api-utils'
 import { db } from '@/lib/db'
+import { recordAudit } from '@/lib/audit'
 
 // Keys used in the EmailConfig table
 const EMAIL_KEYS = ['smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass', 'from_name', 'from_email', 'resend_api_key', 'resend_from'] as const
@@ -77,6 +78,18 @@ export async function POST(request: NextRequest) {
         create: { key, value },
       })
     }
+
+    // Audit: record WHICH keys changed, never the values (secrets)
+    await recordAudit({
+      ctx: authContext,
+      action: 'UPDATE',
+      entityType: 'Setting',
+      entityId: 'email_config',
+      details: {
+        provider: 'email',
+        updatedKeys: Object.keys(updates),
+      },
+    })
 
     return successResponse({ message: 'Email configuration saved' })
   } catch (error: any) {

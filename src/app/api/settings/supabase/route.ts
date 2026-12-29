@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server'
 import { getAuthContext } from '@/lib/auth'
 import { successResponse, errorResponse } from '@/lib/api-utils'
 import { db } from '@/lib/db'
+import { recordAudit } from '@/lib/audit'
 
 // GET /api/settings/supabase — Get current Supabase configuration (masked)
 export async function GET() {
@@ -56,6 +57,21 @@ export async function POST(request: NextRequest) {
     // Reset the Supabase client singleton so new credentials are picked up
     const { resetSupabaseClient } = await import('@/lib/supabase-storage')
     resetSupabaseClient()
+
+    // Audit: record WHICH keys changed, never the secret values
+    await recordAudit({
+      ctx: authContext,
+      action: 'UPDATE',
+      entityType: 'Setting',
+      entityId: 'supabase_config',
+      details: {
+        provider: 'supabase',
+        updatedKeys: [
+          ...(supabaseUrl !== undefined ? ['supabase_url'] : []),
+          ...(serviceRoleKey !== undefined ? ['service_role_key'] : []),
+        ],
+      },
+    })
 
     return successResponse({ message: 'Supabase configuration saved' })
   } catch (error) {

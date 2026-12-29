@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server'
 import bcrypt from 'bcryptjs'
 import { getAuthContext, canAccessOrg, isSuperAdmin, isOrgAdmin, isFacilitator } from '@/lib/auth'
 import { encrypt, decrypt } from '@/lib/crypto'
+import { recordAudit, auditChangedFields } from '@/lib/audit'
 
 /**
  * Determine if the requesting user can see the target user's plain password.
@@ -168,6 +169,24 @@ export async function PUT(
       },
     })
 
+    await recordAudit({
+      ctx,
+      action: 'UPDATE',
+      entityType: 'User',
+      entityId: id,
+      organizationId: user.organizationId,
+      details: {
+        name: user.name,
+        email: user.email,
+        changed: auditChangedFields(
+          existing as unknown as Record<string, unknown>,
+          user as unknown as Record<string, unknown>,
+          ['name', 'email', 'role', 'organizationId', 'active']
+        ),
+        passwordChanged: !!password,
+      },
+    })
+
     return successResponse(user)
   } catch (err: any) {
     return errorResponse(err.message, 500)
@@ -207,6 +226,22 @@ export async function DELETE(
     }
 
     await db.user.delete({ where: { id } })
+
+    await recordAudit({
+      ctx,
+      action: 'DELETE',
+      entityType: 'User',
+      entityId: id,
+      organizationId: existing.organizationId,
+      details: {
+        deleted: {
+          name: existing.name,
+          email: existing.email,
+          role: existing.role,
+          active: existing.active,
+        },
+      },
+    })
 
     return successResponse({ message: 'User deleted successfully' })
   } catch (err: any) {
