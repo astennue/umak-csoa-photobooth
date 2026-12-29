@@ -80,3 +80,16 @@ dev.db-journal
 
 # Scripts
 scripts/
+
+# ── Local sandbox / runtime artifacts (must never ship to git/Vercel) ──
+pgdata*/
+pgdata-5433/
+tool-results/
+/3000
+repro-*.png
+screenshot.png
+screenshot-*.png
+audit-*.png
+dashboard-*.png
+gallery-*.png
+footer-check.png
