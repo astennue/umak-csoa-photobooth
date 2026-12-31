@@ -37,6 +37,11 @@
     ".next/dev/types/**/*.ts"
   ],
   "exclude": [
-    "node_modules"
+    "node_modules",
+    "examples",
+    "skills",
+    "scripts-verify-audit-devices.ts",
+    "scripts-verify-prod.ts",
+    "scripts-pg-bootstrap.cjs"
   ]
 }
