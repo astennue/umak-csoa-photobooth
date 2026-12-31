@@ -5,8 +5,9 @@ import Image from 'next/image'
 import QRCodeLib from 'qrcode'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Download, QrCode, Clock, AlertCircle, Loader2 } from 'lucide-react'
+import { Download, QrCode, Clock, AlertCircle, Loader2, ChevronDown, ChevronUp, Search, UserSearch } from 'lucide-react'
 import { createReversedClipUrl, createPingPongPlayer } from '@/lib/boomerang'
+import { SocialShareBar } from '@/components/social-share-bar'
 
 interface ShareData {
   token: string
@@ -99,6 +100,17 @@ function BoomerangPlayer({
   )
 }
 
+/** One "find my photos" result row (public data only — no emails or IDs). */
+interface FindResult {
+  token: string
+  mediaType?: string | null
+  guestName: string | null
+  eventName: string | null
+  templateName: string | null
+  createdAt: string
+  expiresAt: string | null
+}
+
 /**
  * Public landing page for guests who scan the QR code printed on their photo strip.
  * Rendered from the root route via `/?scan=<token>` — no login required.
@@ -107,6 +119,40 @@ export default function PhotoShareView({ token }: { token: string }) {
   const [share, setShare] = useState<ShareData | null>(null)
   const [status, setStatus] = useState<'loading' | 'ok' | 'not-found'>('loading')
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null)
+
+  // ── "Find my photos" self-service (guest lost their QR code) ──
+  const [findOpen, setFindOpen] = useState(false)
+  const [findEmail, setFindEmail] = useState('')
+  const [findName, setFindName] = useState('')
+  const [findStatus, setFindStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
+  const [findError, setFindError] = useState('')
+  const [findResults, setFindResults] = useState<FindResult[]>([])
+
+  const runFind = async () => {
+    setFindStatus('loading')
+    setFindError('')
+    try {
+      const res = await fetch('/api/photo-shares/find', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: findEmail, name: findName }),
+      })
+      const json = await res.json()
+      const payload = json?.data ?? json
+      if (!res.ok) {
+        setFindError(payload?.error || 'Lookup failed — please try again.')
+        setFindStatus('error')
+        setFindResults([])
+        return
+      }
+      setFindResults(Array.isArray(payload?.results) ? payload.results : [])
+      setFindStatus('done')
+    } catch {
+      setFindError('Network error — please check your connection and try again.')
+      setFindStatus('error')
+      setFindResults([])
+    }
+  }
 
   // Generate a QR code encoding this page's URL so guests can re-open the share
   // later (e.g. from a printed handout). Silently skipped on failure.
@@ -154,6 +200,16 @@ export default function PhotoShareView({ token }: { token: string }) {
   }, [token])
 
   const expired = share?.expired
+
+  // Canonical guest URL + caption for the social share bar. The QR code encodes
+  // /?scan=<token>, so that is the URL friends should receive too.
+  const shareUrl =
+    typeof window !== 'undefined' && share
+      ? `${window.location.origin}/?scan=${encodeURIComponent(share.token)}`
+      : ''
+  const shareCaption = share
+    ? `My photobooth strip${share.eventName ? ` from ${share.eventName}` : ''} at the UMak CSOA Photobooth!`
+    : 'My photobooth strip from the UMak CSOA Photobooth!'
 
   const qrSection = qrDataUrl ? (
     <div className="flex flex-col items-center gap-2">
@@ -263,6 +319,15 @@ export default function PhotoShareView({ token }: { token: string }) {
               </p>
             </div>
 
+            {shareUrl && (
+              <SocialShareBar
+                shareUrl={shareUrl}
+                caption={shareCaption}
+                photoUrl={share.photoUrl}
+                photoFileName={`boomerang-${share.token}${videoExt(share.photoUrl)}`}
+              />
+            )}
+
             {qrSection}
 
             {(share.guestName || share.eventName) && (
@@ -304,6 +369,15 @@ export default function PhotoShareView({ token }: { token: string }) {
               </p>
             </div>
 
+            {shareUrl && (
+              <SocialShareBar
+                shareUrl={shareUrl}
+                caption={shareCaption}
+                photoUrl={share.photoUrl}
+                photoFileName={`photobooth-strip-${share.token}.jpg`}
+              />
+            )}
+
             {/* Boomerang companion video from the same session (if any) */}
             {share.boomerangPhotoUrl && (
               <Card className="bg-white border-0 shadow-2xl">
@@ -343,6 +417,102 @@ export default function PhotoShareView({ token }: { token: string }) {
           </div>
         )}
       </main>
+
+      {/* Find my photos — guest self-service, available from every page state
+          (a guest with a broken or expired QR can still recover their photos). */}
+      {status !== 'loading' && (
+        <section className="w-full max-w-sm mx-auto px-4 pb-8" aria-label="Find my photos">
+          <div className="rounded-xl bg-white/10 border border-white/15 overflow-hidden">
+            <button
+              type="button"
+              className="w-full flex items-center justify-between gap-2 px-4 py-3 text-left"
+              onClick={() => setFindOpen((v) => !v)}
+              aria-expanded={findOpen}
+            >
+              <span className="flex items-center gap-2 text-sm font-semibold text-white">
+                <UserSearch className="size-4 text-emerald-300" />
+                Not your photo? Find my photos
+              </span>
+              {findOpen ? (
+                <ChevronUp className="size-4 text-emerald-300" />
+              ) : (
+                <ChevronDown className="size-4 text-emerald-300" />
+              )}
+            </button>
+            {findOpen && (
+              <div className="px-4 pb-4 flex flex-col gap-3 border-t border-white/10">
+                <p className="text-[11px] text-emerald-200/70 pt-3">
+                  Enter the exact email or full name you gave at the booth — we only show exact
+                  matches, so nobody else can find your photos.
+                </p>
+                <input
+                  type="email"
+                  value={findEmail}
+                  onChange={(e) => setFindEmail(e.target.value)}
+                  placeholder="Email used at the booth"
+                  aria-label="Email used at the booth"
+                  className="h-10 rounded-lg bg-white text-sm text-stone-900 placeholder:text-stone-400 px-3 outline-none focus:ring-2 focus:ring-emerald-400"
+                />
+                <input
+                  type="text"
+                  value={findName}
+                  onChange={(e) => setFindName(e.target.value)}
+                  placeholder="Full name used at the booth"
+                  aria-label="Full name used at the booth"
+                  className="h-10 rounded-lg bg-white text-sm text-stone-900 placeholder:text-stone-400 px-3 outline-none focus:ring-2 focus:ring-emerald-400"
+                />
+                <Button
+                  onClick={runFind}
+                  disabled={findStatus === 'loading' || (!findEmail.trim() && !findName.trim())}
+                  className="bg-emerald-500 hover:bg-emerald-400 text-white font-semibold gap-2"
+                >
+                  {findStatus === 'loading' ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <Search className="size-4" />
+                  )}
+                  Find my photos
+                </Button>
+                {findError && (
+                  <p className="text-xs text-red-300" role="alert">
+                    {findError}
+                  </p>
+                )}
+                {findStatus === 'done' && findResults.length === 0 && !findError && (
+                  <p className="text-xs text-emerald-200/70">
+                    No active digital copies matched. Double-check the spelling, or ask the
+                    photobooth staff for help.
+                  </p>
+                )}
+                {findResults.length > 0 && (
+                  <ul className="flex flex-col gap-2">
+                    {findResults.map((r) => (
+                      <li key={r.token}>
+                        <a
+                          href={`/?scan=${encodeURIComponent(r.token)}`}
+                          className="flex items-center justify-between gap-2 rounded-lg bg-white/95 px-3 py-2.5 text-left hover:bg-white transition-colors"
+                        >
+                          <span className="flex flex-col">
+                            <span className="text-sm font-semibold text-stone-900">
+                              {r.mediaType === 'video' ? 'Boomerang' : 'Photo strip'}
+                              {r.templateName ? ` — ${r.templateName}` : ''}
+                            </span>
+                            <span className="text-[11px] text-stone-500">
+                              {[r.guestName, r.eventName].filter(Boolean).join(' • ') ||
+                                'Your digital copy'}
+                            </span>
+                          </span>
+                          <span className="text-xs font-semibold text-emerald-700">Open</span>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Sticky footer */}
       <footer className="mt-auto border-t border-white/10 py-4 px-4">
