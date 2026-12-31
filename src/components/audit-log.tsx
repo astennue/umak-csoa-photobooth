@@ -20,7 +20,9 @@ import {
   Copy,
   Check,
   Terminal,
+  Download,
 } from 'lucide-react'
+import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -321,6 +323,45 @@ export default function AuditLogPage() {
           <Filter className="size-4 text-muted-foreground" />
           <span className="text-sm font-medium text-muted-foreground">Filters:</span>
         </div>
+
+        <Button
+          variant="outline"
+          size="sm"
+          className="ml-auto"
+          onClick={async () => {
+            // fetch→blob download (not window.location) so a 403 for non-super-admin
+            // roles surfaces as a readable toast instead of a raw JSON tab.
+            try {
+              const params = new URLSearchParams()
+              if (filterOrgId && filterOrgId !== 'all') params.set('organizationId', filterOrgId)
+              if (filterEventId && filterEventId !== 'all') params.set('eventId', filterEventId)
+              if (filterAction && filterAction !== 'all') params.set('action', filterAction)
+              if (filterEntityType && filterEntityType !== 'all') params.set('entityType', filterEntityType)
+              const qs = params.toString()
+              toast.info('Preparing your CSV export…')
+              const res = await fetch(`/api/audit/export${qs ? `?${qs}` : ''}`)
+              if (!res.ok) {
+                const body = await res.json().catch(() => null)
+                throw new Error(body?.error || `Export failed (${res.status})`)
+              }
+              const blob = await res.blob()
+              const url = URL.createObjectURL(blob)
+              const a = document.createElement('a')
+              a.href = url
+              a.download = `audit-log-export-${new Date().toISOString().slice(0, 10)}.csv`
+              document.body.appendChild(a)
+              a.click()
+              a.remove()
+              setTimeout(() => URL.revokeObjectURL(url), 10_000)
+              toast.success('Audit log exported', { description: 'Check your downloads folder.' })
+            } catch (err: any) {
+              toast.error('Export failed', { description: err?.message || 'Unknown error' })
+            }
+          }}
+        >
+          <Download className="size-4 mr-2" />
+          Export CSV
+        </Button>
 
         {/* Org filter for SUPER_ADMIN (this page is SUPER_ADMIN only anyway) */}
         {(

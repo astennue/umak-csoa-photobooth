@@ -58,6 +58,7 @@ import {
   Megaphone,
   ChevronUp,
   ChevronDown,
+  Download,
 } from 'lucide-react'
 import {
   QUEUE_TRANSITIONS as STATUS_TRANSITIONS,
@@ -744,10 +745,29 @@ export default function QueuePage() {
           <h1 className="text-3xl font-bold tracking-tight">Queue</h1>
           <p className="text-muted-foreground">Manage the photo session queue for your events.</p>
         </div>
-        <Button onClick={() => { setForm(emptyForm); setCreateOpen(true) }} className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white">
-          <Plus className="size-4 mr-2" />
-          Add to Queue
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() => {
+              // Export honors the active event filter — what you see is what you get.
+              const params = new URLSearchParams()
+              const scopeId = activeEventId || (eventFilter !== 'all' ? eventFilter : '')
+              if (scopeId) params.set('eventId', scopeId)
+              const qs = params.toString()
+              toast.success('Preparing your CSV export…', {
+                description: 'The download starts automatically and respects your current filters.',
+              })
+              window.location.href = `/api/queue/export${qs ? `?${qs}` : ''}`
+            }}
+          >
+            <Download className="size-4 mr-2" />
+            Export CSV
+          </Button>
+          <Button onClick={() => { setForm(emptyForm); setCreateOpen(true) }} className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white">
+            <Plus className="size-4 mr-2" />
+            Add to Queue
+          </Button>
+        </div>
       </div>
 
       {/* Filters & View Toggle */}

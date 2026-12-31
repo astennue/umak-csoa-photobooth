@@ -510,6 +510,23 @@ export default function GalleryPage() {
               {showDeleted ? 'Viewing deleted' : 'Show deleted'}
             </Button>
           )}
+          <Button
+            variant="outline"
+            className="gap-2"
+            onClick={() => {
+              // Metadata index export (not a photo download) — post-event reporting.
+              const params = new URLSearchParams()
+              if (eventId && eventId !== 'all') params.set('eventId', eventId)
+              const qs = params.toString()
+              toast.success('Preparing your CSV export…', {
+                description: 'The gallery index (event, guest, caption, deletion trail) downloads automatically.',
+              })
+              window.location.href = `/api/gallery/export${qs ? `?${qs}` : ''}`
+            }}
+          >
+            <Download className="size-4" />
+            Export CSV
+          </Button>
           <Button onClick={() => setUploadOpen(true)} className="gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white">
             <Upload className="size-4" />
             Upload Photo

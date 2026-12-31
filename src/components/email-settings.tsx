@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   Trash2,
   ExternalLink,
+  Download,
 } from 'lucide-react'
 import {
   Card,
@@ -205,6 +206,38 @@ export default function EmailSettings() {
               </CardDescription>
             </div>
           </div>
+          <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className="gap-1.5"
+            onClick={async () => {
+              // Email delivery log export — reconciliation + support tickets.
+              try {
+                toast.info('Preparing your CSV export…')
+                const res = await fetch('/api/email-logs/export')
+                if (!res.ok) {
+                  const body = await res.json().catch(() => null)
+                  throw new Error(body?.error || `Export failed (${res.status})`)
+                }
+                const blob = await res.blob()
+                const url = URL.createObjectURL(blob)
+                const a = document.createElement('a')
+                a.href = url
+                a.download = `email-logs-export-${new Date().toISOString().slice(0, 10)}.csv`
+                document.body.appendChild(a)
+                a.click()
+                a.remove()
+                setTimeout(() => URL.revokeObjectURL(url), 10_000)
+                toast.success('Email delivery log exported')
+              } catch (err: any) {
+                toast.error('Export failed', { description: err?.message || 'Unknown error' })
+              }
+            }}
+          >
+            <Download className="size-4" />
+            Export CSV
+          </Button>
           {isLoading ? (
             <Skeleton className="h-6 w-28 rounded-full" />
           ) : (
@@ -220,6 +253,7 @@ export default function EmailSettings() {
               {isConfigured ? 'Configured' : 'Not Configured'}
             </Badge>
           )}
+          </div>
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
